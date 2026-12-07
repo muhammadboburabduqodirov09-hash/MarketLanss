@@ -1,87 +1,131 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   AlertTriangle,
+  ArrowDownRight,
   ArrowDownToLine,
   ArrowRight,
+  ArrowUpRight,
+  Banknote,
   Box,
+  ChevronRight,
   FileClock,
   FileUp,
+  Info,
   PackageSearch,
+  MessageSquarePlus,
+  Percent,
+  ReceiptText,
+  SendHorizontal,
   ShoppingBag,
-  Sparkles,
-  TrendingUp,
+  ShoppingCart,
+  Square,
+  Undo2,
+  X,
 } from "lucide-react";
 import {
-  Bar,
-  BarChart,
+  Area,
   CartesianGrid,
-  Cell,
+  ComposedChart,
   Legend,
   Line,
-  LineChart,
-  Pie,
-  PieChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import { useApp } from "@/components/app-context";
-import { Badge, Button, Card, EmptyState, ErrorMessage, PageHeader, formatDate, formatMoney } from "@/components/ui";
-import { calculateInventoryInsights, calculatePaymentAudit, calculateReturns } from "@/lib/data";
+import { CountUp, easeOut, rise, stagger } from "@/components/motion";
+import { Button, Card, EmptyState, ErrorMessage, formatDate, formatMoney } from "@/components/ui";
+import { buildWorkspaceSummary, calculateMonthlyOrders, calculateMonthlyTotals, calculatePaymentAudit, calculateProductCatalog, calculateReturns, calculateTimeSeries, monthOverMonth } from "@/lib/data";
+import { applyChatEvent, chatHistory, readNdjson } from "@/lib/chat-stream";
 import { createDemoImports } from "@/lib/demo";
-import { translateReport } from "@/lib/translations";
+import { formatUzbekDate, translateReport } from "@/lib/translations";
 
-const chartColors = ["#16865b", "#d34c4c", "#e7a53d", "#5273bd", "#8b70b4", "#52a5a0"];
+// The intro plays once per page load; returning to the dashboard shows the numbers straight away.
+let introPlayed = false;
 
-function getMonthlyData(imports) {
-  const months = new Map();
-  const getMonth = (date) => {
-    const key = /^\d{4}-\d{2}/.test(date || "") ? date.slice(0, 7) : "Undated";
-    if (!months.has(key)) months.set(key, { month: key, revenue: 0, refunds: 0, returns: 0 });
-    return months.get(key);
-  };
+const transactionTypes = ["payment", "fee", "refund", "adjustment"];
+const compactNumber = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const axisTick = { fontSize: 12 };
 
-  imports.filter((item) => item.reportType === "orders").flatMap((item) => item.rows).forEach((row) => {
-    const revenue = row.amount ?? (Number.isFinite(row.unitPrice) && Number.isFinite(row.quantity) ? row.unitPrice * row.quantity : null);
-    if (Number.isFinite(revenue)) getMonth(row.date).revenue += revenue;
-  });
-  imports.filter((item) => item.reportType === "payments").flatMap((item) => item.rows).forEach((row) => {
-    if (row.transactionType !== "refund" && !Number.isFinite(row.refund)) return;
-    const refund = row.refund ?? row.amount;
-    if (Number.isFinite(refund)) getMonth(row.date).refunds += Math.abs(refund);
-  });
-  calculateReturns(imports).records.forEach((row) => { getMonth(row.date).returns += 1; });
-
-  return [...months.values()].sort((first, second) => first.month.localeCompare(second.month));
+function ChartTooltip({ active, payload, label, formatValue }) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="chart-tooltip">
+      {label && <strong>{label}</strong>}
+      {payload.map((entry) => <span key={entry.name}><i style={{ background: entry.color || entry.payload?.fill }} />{entry.name}: {formatValue(entry)}</span>)}
+    </div>
+  );
 }
 
 export default function DashboardPage() {
-  const { imports, t, language, save, notify } = useApp();
+  const [intro] = useState(() => !introPlayed);
+  useEffect(() => { introPlayed = true; }, []);
+  const { imports, activeImports, stockOverrides, productCosts, t, language, save, notify } = useApp();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [chartType, setChartType] = useState("line");
+  const [timeGrouping, setTimeGrouping] = useState("monthly");
+  const [dateRange, setDateRange] = useState("all");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
   const [aiStatus, setAiStatus] = useState("checking");
-  const [aiBusy, setAiBusy] = useState(false);
-  const [aiError, setAiError] = useState("");
-  const [aiAnalysis, setAiAnalysis] = useState(null);
-  const [marketSeasonContext, setMarketSeasonContext] = useState("");
-  const audit = calculatePaymentAudit(imports);
-  const returns = calculateReturns(imports);
-  const inventory = useMemo(() => calculateInventoryInsights(imports), [imports]);
-  const inventorySignature = useMemo(() => JSON.stringify(inventory), [inventory]);
-  const monthlyData = useMemo(() => getMonthlyData(imports), [imports]);
+  const [chat, setChat] = useState([]);
+  const [chatInput, setChatInput] = useState("");
+  const chatAbort = useRef(null);
+  const [aiOpen, setAiOpen] = useState(false);
+  const fabRef = useRef(null);
+  const panelRef = useRef(null);
+  const inputRef = useRef(null);
+  const scrollRef = useRef(null);
+  const stickToBottom = useRef(true);
+  const [now] = useState(() => new Date());
+  const audit = useMemo(() => calculatePaymentAudit(activeImports), [activeImports]);
+  const returns = useMemo(() => calculateReturns(activeImports), [activeImports]);
+  const monthlyOrders = useMemo(() => calculateMonthlyOrders(activeImports), [activeImports]);
+  const workspace = useMemo(() => buildWorkspaceSummary(activeImports), [activeImports]);
+  const monthlyData = useMemo(() => calculateMonthlyTotals(activeImports), [activeImports]);
+  const chartRange = useMemo(() => {
+    if (dateRange === "custom") return { start: customStart, end: customEnd };
+    if (dateRange === "all") return {};
+    const days = Number(dateRange);
+    if (!Number.isFinite(days)) return {};
+    const end = new Date(now);
+    const start = new Date(now);
+    start.setDate(start.getDate() - days + 1);
+    return { start: start.toISOString().slice(0, 10), end: end.toISOString().slice(0, 10) };
+  }, [dateRange, customStart, customEnd, now]);
+  const timeSeries = useMemo(() => calculateTimeSeries(activeImports, timeGrouping, chartRange), [activeImports, timeGrouping, chartRange]);
   const recentReturns = [...returns.records].sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 5);
   const recentImports = [...imports].sort((a, b) => b.importedAt.localeCompare(a.importedAt)).slice(0, 4);
   const refundTotal = monthlyData.reduce((total, item) => total + item.refunds, 0);
   const revenueTotal = monthlyData.reduce((total, item) => total + item.revenue, 0);
-  const latestTransactions = imports.filter((item) => item.reportType === "payments")
+  const productProfit = useMemo(
+    () => calculateProductCatalog(activeImports, stockOverrides, productCosts)
+      .reduce((total, product) => total + (Number.isFinite(product.profitability?.netProfit) ? product.profitability.netProfit : 0), 0),
+    [activeImports, stockOverrides, productCosts],
+  );
+  const hasCostData = productCosts.length > 0;
+  const latestTransactions = activeImports.filter((item) => item.reportType === "payments")
     .flatMap((item) => item.rows.map((row) => ({ ...row, _fileName: item.fileName })))
-    .sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 4);
-  const hasData = imports.some((item) => item.rows.length);
+    .sort((a, b) => (b.date || "").localeCompare(a.date || "")).slice(0, 5);
+  const hasData = activeImports.some((item) => item.rows.length);
+  const today = language === "uz" ? formatUzbekDate(now, { weekday: true }) : new Intl.DateTimeFormat(language === "ru" ? "ru-RU" : "en-US", { weekday: "long", day: "numeric", month: "short", year: "numeric" }).format(now);
+  // Compare full months only: the month in progress would always look like a drop. ("Undated" sorts after any date, so it is excluded too.)
+  const currentMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const dated = monthlyData.filter((item) => item.month < currentMonth);
+  const fullOrderMonths = monthlyOrders.filter((item) => item.month < currentMonth);
+  const orderMonthSet = new Set(fullOrderMonths.map((item) => item.month));
+  const kpis = [
+    { id: "revenue", label: t("revenue"), note: t("grossFromOrders"), value: revenueTotal, kind: "money", icon: Banknote, glow: "var(--accent)", change: monthOverMonth(dated.filter((item) => orderMonthSet.has(item.month)), "revenue") },
+    { id: "refunds", label: t("refunds"), note: t("refundsFromReports"), value: refundTotal, kind: "money", icon: Undo2, glow: "var(--violet)", change: monthOverMonth(dated.filter((item) => item.refunds > 0), "refunds"), upIsBad: true },
+    { id: "returnRate", label: t("returnRate"), note: `${returns.totalReturns} ${t("returnsTotal").toLowerCase()}`, value: returns.returnRate === null ? null : returns.returnRate * 100, kind: "percent", icon: Percent, glow: "var(--teal)", change: null },
+    ...(hasCostData ? [{ id: "netProfit", label: t("catalog.netProfit"), note: t("catalog.costHelp"), value: productProfit, kind: "money", icon: Banknote, glow: "var(--mint)", change: null }] : []),
+    { id: "orders", label: t("orders"), note: `${activeImports.filter((item) => item.reportType === "orders").length} ${t("ordersReport").toLowerCase()}`, value: audit.orderCount, kind: "integer", icon: ShoppingCart, glow: "var(--indigo)", change: monthOverMonth(fullOrderMonths, "orders") },
+  ];
 
   useEffect(() => {
     let active = true;
@@ -95,38 +139,80 @@ export default function DashboardPage() {
     return () => { active = false; };
   }, []);
 
-  async function analyzeInventory() {
-    if (aiBusy || aiStatus !== "ready" || !inventory.length) return;
-    setAiBusy(true);
-    setAiError("");
-    setAiAnalysis(null);
+  const chatBusy = chat.at(-1)?.status === "streaming";
+
+  // Leaving the dashboard stops an answer that is still streaming.
+  useEffect(() => () => chatAbort.current?.abort(), []);
+
+  // Follow a streaming answer unless the reader has scrolled up to read something else.
+  useEffect(() => {
+    const panel = scrollRef.current;
+    if (panel && chat.length && stickToBottom.current) panel.scrollTop = panel.scrollHeight;
+  }, [chat, aiOpen]);
+
+  // Opening puts the cursor in the question box; while AI is not configured the box is disabled, so the panel takes focus.
+  useEffect(() => {
+    if (!aiOpen) return;
+    const input = inputRef.current;
+    (input && !input.disabled ? input : panelRef.current)?.focus();
+  }, [aiOpen]);
+
+  function closeAi() {
+    setAiOpen(false);
+    fabRef.current?.focus();
+  }
+
+  async function sendChat(text) {
+    const question = text.trim();
+    if (!question || chatBusy || aiStatus !== "ready") return;
+    const history = chatHistory([...chat, { role: "user", content: question }]);
+    // Only the answer still being written changes; after "New chat" or a finished answer, late updates are ignored.
+    const updateAnswer = (change) => setChat((current) => (current.at(-1)?.status === "streaming" ? [...current.slice(0, -1), change(current.at(-1))] : current));
+    setChat((current) => [...current, { role: "user", content: question }, { role: "assistant", content: "", status: "streaming" }]);
+    setChatInput("");
+    stickToBottom.current = true;
+    const controller = new AbortController();
+    chatAbort.current = controller;
     try {
-      const response = await fetch("/api/analytics", {
+      const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          language,
-          marketSeasonContext,
-          products: inventory.slice(0, 200).map((item) => ({
-            name: item.name,
-            sku: item.sku,
-            stock: item.stock,
-            averageMonthlyDemand: item.averageMonthlyDemand,
-            latestMonth: item.latestMonth,
-            latestUnits: item.latestUnits,
-            change: item.change,
-            monthlySalesHistory: item.monthlySalesHistory,
-          })),
-        }),
+        body: JSON.stringify({ language, messages: history, workspace }),
+        signal: controller.signal,
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || t("aiRequestFailed"));
-      setAiAnalysis({ ...result, sourceSignature: inventorySignature });
+      if (!response.ok || !response.body) {
+        updateAnswer((answer) => applyChatEvent(answer, { type: "error", code: response.status === 503 ? "not_configured" : "unavailable" }));
+        return;
+      }
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let rest = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const chunk = readNdjson(rest, value);
+        rest = chunk.rest;
+        for (const event of chunk.events) updateAnswer((answer) => applyChatEvent(answer, event));
+      }
+      // A stream that ends without "done" (dropped connection) still leaves a finished, readable answer.
+      updateAnswer((answer) => applyChatEvent(answer, answer.content ? { type: "done" } : { type: "error", code: "connection" }));
     } catch (requestError) {
-      setAiError(requestError.message || t("aiRequestFailed"));
+      if (requestError.name === "AbortError") {
+        setChat((current) => {
+          const answer = current.at(-1);
+          if (answer?.status !== "streaming") return current;
+          return answer.content ? [...current.slice(0, -1), applyChatEvent(answer, { type: "done" })] : current.slice(0, -1);
+        });
+      } else {
+        updateAnswer((answer) => applyChatEvent(answer, { type: "error", code: "connection" }));
+      }
     } finally {
-      setAiBusy(false);
+      if (chatAbort.current === controller) chatAbort.current = null;
     }
+  }
+
+  function resetChat() {
+    chatAbort.current?.abort();
+    setChat([]);
   }
 
   async function loadDemo() {
@@ -145,181 +231,261 @@ export default function DashboardPage() {
   }
 
   function chartContent() {
-    if (!monthlyData.length) return <EmptyState title={t("chartNoData")} description={t("chartImportHint")} action={<Link className="text-link" href="/import">{t("importFirst")} →</Link>} />;
-    const currencyTooltip = (value) => formatMoney(value, language);
-    if (chartType === "pie") {
-      const revenueMonths = monthlyData.filter((item) => item.revenue > 0);
-      if (!revenueMonths.length) return <EmptyState title={t("chartNoData")} description={t("revenueUnavailable")} />;
-      return (
-        <ResponsiveContainer width="100%" height="100%">
-          <PieChart>
-            <Pie data={revenueMonths} dataKey="revenue" nameKey="month" innerRadius={62} outerRadius={104} paddingAngle={2}>
-              {revenueMonths.map((entry, index) => <Cell key={entry.month} fill={chartColors[index % chartColors.length]} />)}
-            </Pie>
-            <Tooltip formatter={currencyTooltip} />
-            <Legend />
-          </PieChart>
-        </ResponsiveContainer>
-      );
-    }
-    if (chartType === "bar") {
-      return (
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={monthlyData} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
-            <CartesianGrid stroke="#edf0f3" vertical={false} />
-            <XAxis dataKey="month" tick={{ fontSize: 10 }} />
-            <YAxis yAxisId="money" tick={{ fontSize: 10 }} />
-            <YAxis yAxisId="count" orientation="right" allowDecimals={false} tick={{ fontSize: 10 }} />
-            <Tooltip formatter={(value, name) => name === t("returnsTotal") ? value : currencyTooltip(value)} />
-            <Legend />
-            <Bar dataKey="revenue" yAxisId="money" name={t("revenue")} fill="#16865b" radius={[3, 3, 0, 0]} />
-            <Bar dataKey="refunds" yAxisId="money" name={t("refunds")} fill="#d34c4c" radius={[3, 3, 0, 0]} />
-            <Bar dataKey="returns" yAxisId="count" name={t("returnsTotal")} fill="#e7a53d" radius={[3, 3, 0, 0]} />
-          </BarChart>
-        </ResponsiveContainer>
-      );
-    }
+    if (!timeSeries.length) return <EmptyState title={t("chartNoData")} description={t("chartImportHint")} action={<Link className="text-link" href="/import">{t("importFirst")}</Link>} />;
+    const tooltip = <Tooltip cursor={{ stroke: "var(--text)", strokeOpacity: 0.5 }} content={<ChartTooltip formatValue={(entry) => ["revenue", "refunds"].includes(entry.dataKey) ? formatMoney(entry.value, language) : entry.value} />} />;
+    const axes = (
+      <>
+        <CartesianGrid vertical={false} />
+        <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} tickMargin={10} minTickGap={22} />
+        <YAxis yAxisId="money" tick={axisTick} tickLine={false} axisLine={false} tickFormatter={compactNumber.format} width={46} />
+        <YAxis yAxisId="count" orientation="right" allowDecimals={false} tick={axisTick} tickLine={false} axisLine={false} width={30} />
+        {tooltip}
+        <Legend iconType="circle" iconSize={8} />
+      </>
+    );
     return (
       <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={monthlyData} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
-          <CartesianGrid stroke="#edf0f3" vertical={false} />
-          <XAxis dataKey="month" tick={{ fontSize: 10 }} />
-          <YAxis yAxisId="money" tick={{ fontSize: 10 }} />
-          <YAxis yAxisId="count" orientation="right" allowDecimals={false} tick={{ fontSize: 10 }} />
-          <Tooltip formatter={(value, name) => name === t("returnsTotal") ? value : currencyTooltip(value)} />
-          <Legend />
-          <Line type="monotone" dataKey="revenue" yAxisId="money" name={t("revenue")} stroke="#16865b" strokeWidth={2} dot={false} />
-          <Line type="monotone" dataKey="refunds" yAxisId="money" name={t("refunds")} stroke="#d34c4c" strokeWidth={2} dot={false} />
-          <Line type="monotone" dataKey="returns" yAxisId="count" name={t("returnsTotal")} stroke="#e7a53d" strokeWidth={2} dot={false} />
-        </LineChart>
+        <ComposedChart data={timeSeries} margin={{ top: 10, right: 4, bottom: 0, left: 0 }}>
+          <defs>
+            <linearGradient id="revenueFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" style={{ stopColor: "var(--chart-1)", stopOpacity: 0.36 }} />
+              <stop offset="100%" style={{ stopColor: "var(--chart-1)", stopOpacity: 0 }} />
+            </linearGradient>
+            <linearGradient id="refundFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" style={{ stopColor: "var(--chart-2)", stopOpacity: 0.12 }} />
+              <stop offset="100%" style={{ stopColor: "var(--chart-2)", stopOpacity: 0 }} />
+            </linearGradient>
+          </defs>
+          {axes}
+          <Area type="linear" dataKey="refunds" yAxisId="money" name={t("refunds")} stroke="var(--chart-2)" strokeWidth={1.5} strokeOpacity={0.55} fill="url(#refundFill)" dot={false} isAnimationActive={intro ? "auto" : false} animationBegin={150} animationDuration={700} animationEasing="ease-out" />
+          <Area type="linear" dataKey="revenue" yAxisId="money" name={t("revenue")} stroke="var(--chart-1)" strokeWidth={2.25} fill="url(#revenueFill)" dot={{ r: 3, fill: "var(--chart-dot)", stroke: "var(--chart-1)", strokeWidth: 1.5 }} activeDot={{ r: 5, fill: "var(--chart-dot)", stroke: "var(--chart-1)", strokeWidth: 2 }} isAnimationActive={intro ? "auto" : false} animationBegin={150} animationDuration={700} animationEasing="ease-out" />
+          <Line type="linear" dataKey="orders" yAxisId="count" name={t("orders")} stroke="var(--chart-4)" strokeWidth={1.5} dot={false} isAnimationActive={intro ? "auto" : false} />
+          <Line type="linear" dataKey="returns" yAxisId="count" name={t("returnsTotal")} stroke="var(--chart-3)" strokeWidth={1.25} strokeOpacity={0.55} strokeDasharray="4 4" dot={false} isAnimationActive={intro ? "auto" : false} animationBegin={150} animationDuration={700} animationEasing="ease-out" />
+        </ComposedChart>
       </ResponsiveContainer>
     );
   }
 
+  const aiReady = aiStatus === "ready";
+
   return (
     <>
-      <PageHeader title={t("dashboard")} description={t("dashboardSub")} actions={
+      <div className="page-header">
+        <div><p className="page-date">{today}</p><h1>{t("welcomeBack")}</h1></div>
         <div className="page-actions">
           <Link href="/import" className="button button-secondary"><FileUp size={15} />{t("importData")}</Link>
-          <Button onClick={loadDemo} disabled={busy}><ArrowDownToLine size={15} />{busy ? t("loading") : t("loadDemo")}</Button>
+          <Button variant="secondary" onClick={loadDemo} disabled={busy}><ArrowDownToLine size={15} />{busy ? t("loading") : t("loadDemo")}</Button>
         </div>
-      } />
+      </div>
       <ErrorMessage>{error}</ErrorMessage>
       {!hasData ? (
         <Card><EmptyState title={t("emptyTitle")} description={t("emptyText")} action={
           <div className="page-actions"><Link href="/import" className="button button-primary"><FileUp size={15} />{t("importFirst")}</Link><Button variant="secondary" onClick={loadDemo}><ArrowDownToLine size={15} />{t("loadDemo")}</Button></div>
         } /></Card>
       ) : (
-        <>
-          <div className="dashboard-kpis">
-            <div><span>{t("revenue")}</span><strong>{formatMoney(revenueTotal, language)}</strong><small>{t("grossFromOrders")}</small></div>
-            <div><span>{t("refunds")}</span><strong className={refundTotal ? "negative-value" : ""}>{formatMoney(refundTotal, language)}</strong><small>{t("refundsFromReports")}</small></div>
-            <div><span>{t("returnRate")}</span><strong>{returns.returnRate === null ? "—" : `${(returns.returnRate * 100).toFixed(1)}%`}</strong><small>{returns.totalReturns} {t("returnsTotal").toLowerCase()}</small></div>
-            <div><span>{t("orders")}</span><strong>{audit.orderCount.toLocaleString()}</strong><small>{imports.filter((item) => item.reportType === "orders").length} {t("ordersReport").toLowerCase()}</small></div>
-          </div>
-          <div className="dashboard-layout">
-            <div className="dashboard-main">
+        <motion.div variants={stagger} initial={intro ? "hidden" : false} animate="show">
+          <motion.div className="kpi-grid" variants={stagger}>
+            {kpis.map(({ icon: Icon, ...kpi }) => {
+              const up = kpi.change > 0;
+              const tone = kpi.change === 0 ? "kpi-flat" : up === Boolean(kpi.upIsBad) ? "kpi-bad" : "";
+              return (
+                <motion.article className="card kpi-card" style={{ "--glow": kpi.glow }} variants={rise} key={kpi.id}>
+                  <span className="kpi-icon"><Icon size={16} aria-hidden="true" /></span>
+                  <span className="kpi-label" title={kpi.note}><span>{kpi.label}</span><Info size={13} aria-hidden="true" /></span>
+                  <strong className="kpi-value">{kpi.value === null ? "—" : <CountUp value={kpi.value} from={intro ? 0 : kpi.value} kind={kpi.kind} language={language} />}</strong>
+                  {kpi.change === null ? <span className="kpi-delta kpi-note">{kpi.note}</span> : (
+                    <span className={`kpi-delta ${tone}`} title={t("vsPreviousMonth")}>
+                      {kpi.change !== 0 && (up ? <ArrowUpRight size={14} aria-hidden="true" /> : <ArrowDownRight size={14} aria-hidden="true" />)}
+                      {up ? "+" : ""}{(kpi.change * 100).toFixed(1)}%<span className="sr-only">{t("vsPreviousMonth")}. {kpi.note}</span>
+                    </span>
+                  )}
+                </motion.article>
+              );
+            })}
+          </motion.div>
+          <div className="dashboard-main">
+            <motion.div variants={rise}>
               <Card className="dashboard-panel chart-panel">
                 <div className="section-heading chart-heading">
                   <div><h2>{t("salesReturnsOverview")}</h2><p>{t("salesReturnsDescription")}</p></div>
-                  <label className="chart-type-control"><span>{t("chartType")}</span><select value={chartType} onChange={(event) => setChartType(event.target.value)} aria-label={t("chartType")}>
-                    <option value="line">{t("lineChart")}</option><option value="bar">{t("barChart")}</option><option value="pie">{t("pieChart")}</option>
-                  </select></label>
+                  <div className="chart-controls">
+                    <label><span>{t("timeGrouping")}</span><select value={timeGrouping} onChange={(event) => setTimeGrouping(event.target.value)}>
+                      <option value="daily">{t("groupDaily")}</option>
+                      <option value="weekly">{t("groupWeekly")}</option>
+                      <option value="monthly">{t("groupMonthly")}</option>
+                      <option value="twoMonths">{t("groupTwoMonths")}</option>
+                      <option value="quarterly">{t("groupQuarterly")}</option>
+                      <option value="sixMonths">{t("groupSixMonths")}</option>
+                      <option value="yearly">{t("groupYearly")}</option>
+                    </select></label>
+                    <label><span>{t("dateRange")}</span><select value={dateRange} onChange={(event) => setDateRange(event.target.value)}>
+                      <option value="7">{t("last7Days")}</option>
+                      <option value="30">{t("last30Days")}</option>
+                      <option value="90">{t("last90Days")}</option>
+                      <option value="182">{t("last6Months")}</option>
+                      <option value="365">{t("last12Months")}</option>
+                      <option value="all">{t("allTime")}</option>
+                      <option value="custom">{t("customRange")}</option>
+                    </select></label>
+                    {dateRange === "custom" && <div className="custom-chart-range">
+                      <input type="date" value={customStart} max={customEnd || undefined} onChange={(event) => setCustomStart(event.target.value)} aria-label={t("fromDate")} />
+                      <input type="date" value={customEnd} min={customStart || undefined} onChange={(event) => setCustomEnd(event.target.value)} aria-label={t("toDate")} />
+                    </div>}
+                  </div>
                 </div>
                 <div className="dashboard-chart">{chartContent()}</div>
               </Card>
-              <Card className="dashboard-panel ai-analysis-panel">
-                <div className="section-heading">
-                  <h2><Sparkles size={15} />{t("aiInventoryTitle")}</h2>
-                  <Badge tone={aiStatus === "ready" ? "success" : "neutral"}>{aiStatus === "ready" ? "DeepSeek" : t("aiNotConfigured")}</Badge>
-                </div>
-                <div className="ai-analysis-content">
-                  <p className="ai-analysis-description">{t("aiInventoryDescription")}</p>
-                  <label className="field ai-context-field">
-                    {t("marketSeasonContext")}
-                    <input
-                      type="text"
-                      maxLength={200}
-                      value={marketSeasonContext}
-                      onChange={(event) => setMarketSeasonContext(event.target.value)}
-                      placeholder={t("marketSeasonPlaceholder")}
-                    />
-                  </label>
-                  {aiStatus === "missing" && <p className="ai-setup-note">{t("aiSetupHint")} <code>DEEPSEEK_API_KEY</code> {t("aiSetupHintEnd")}</p>}
-                  {aiStatus === "unavailable" && <p className="ai-error" role="status">{t("aiStatusUnavailable")}</p>}
-                  <Button onClick={analyzeInventory} disabled={aiStatus !== "ready" || aiBusy || !inventory.length}>
-                    <Sparkles size={14} />{aiBusy ? t("aiAnalyzing") : t("analyzeWithAi")}
-                  </Button>
-                  <p className="analysis-disclaimer">{t("aiPrivacyDisclaimer")}</p>
-                  {aiError && <p className="ai-error" role="alert">{aiError}</p>}
-                  {aiAnalysis?.sourceSignature === inventorySignature && <div className="ai-result" aria-live="polite">
-                    <p className="ai-summary">{aiAnalysis.summary}</p>
-                    {aiAnalysis.recommendations.map((recommendation, index) => (
-                      <article className="ai-recommendation" key={`${recommendation.title}-${index}`}>
-                        <div><strong>{recommendation.title}</strong><Badge tone={recommendation.confidence === "high" ? "success" : "neutral"}>{t(`confidence${recommendation.confidence}`)}</Badge></div>
-                        <p>{recommendation.action}</p>
-                        <small>{t("aiEvidence")}: {recommendation.evidence}</small>
-                      </article>
-                    ))}
-                  </div>}
-                </div>
-              </Card>
+            </motion.div>
+            <motion.div variants={rise}>
               <Card className="dashboard-panel">
-                <div className="section-heading"><h2><TrendingUp size={15} />{t("inventoryAnalyst")}</h2><Badge tone="blue">{t("dataDriven")}</Badge></div>
-                <div className="insight-list">
-                  {inventory.length ? inventory.slice(0, 4).map((item) => (
-                    <div className="insight-row" key={item.key}>
-                      <span className={`insight-indicator insight-${item.tone}`} />
-                      <div><strong>{item.name}</strong><p>{item.recommendation}</p>{item.sku && <small>SKU {item.sku}</small>}</div>
-                      {item.change !== null && <Badge tone={item.change > 0 ? "success" : "neutral"}>{item.change > 0 ? "+" : ""}{Math.round(item.change * 100)}%</Badge>}
-                    </div>
-                  )) : <EmptyState title={t("noInventoryData")} description={t("inventoryImportHint")} action={<Link href="/import" className="text-link">{t("importData")} →</Link>} />}
-                </div>
-                <p className="analysis-disclaimer">{t("inventoryAnalysisDisclaimer")}</p>
+                <div className="section-heading"><h2><ShoppingBag size={16} />{t("recentTransactions")}</h2><Link href="/auditor">{t("auditor")}<ChevronRight size={15} /></Link></div>
+                {latestTransactions.length ? (
+                  <div className="data-table-wrap">
+                    <table className="data-table">
+                      <thead><tr><th>{t("fields.orderId")}</th><th>{t("date")}</th><th>{t("fields.amount")}</th><th>{t("fields.transactionType")}</th></tr></thead>
+                      <tbody>
+                        {latestTransactions.map((row, index) => {
+                          const amount = row.amount ?? row.refund ?? row.fee;
+                          const known = Number.isFinite(amount);
+                          const down = known && amount < 0;
+                          return (
+                            <tr key={`${row.orderId}-${row.date}-${index}`}>
+                              <td className="table-primary"><span className="order-cell"><span className="order-chip"><ReceiptText size={14} aria-hidden="true" /></span>{row.orderId || t("unavailable")}</span></td>
+                              <td>{formatDate(row.date, language)}</td>
+                              <td className={known ? (down ? "negative-value" : "positive-value") : ""}>{known ? `${down ? "" : "+"}${formatMoney(amount, language)}` : "—"}</td>
+                              <td><span className={`trend-cell ${down ? "trend-down" : ""}`}>{known && (down ? <ArrowDownRight size={14} aria-hidden="true" /> : <ArrowUpRight size={14} aria-hidden="true" />)}{transactionTypes.includes(row.transactionType) ? t(`transactionTypes.${row.transactionType}`) : row.transactionType || t("payment")}</span></td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : <p className="panel-empty">{t("noTransactions")}</p>}
               </Card>
-              <Card className="dashboard-panel">
-                <div className="section-heading"><h2><FileClock size={15} />{t("recentActivity")}</h2><Link href="/history">{t("history")} <ArrowRight size={13} /></Link></div>
-                <div className="compact-activity">
-                  {recentImports.map((item) => (
-                    <div className="activity-row" key={item.id}>
-                      <span className="activity-dot" /><strong>{item.fileName}</strong><span>{translateReport(t, item.reportType)}</span><time>{formatDate(item.importedAt, language)}</time>
-                    </div>
-                  ))}
-                </div>
-              </Card>
-            </div>
-            <aside className="dashboard-side">
-              <Card className="dashboard-panel">
-                <div className="section-heading"><h2><PackageSearch size={15} />{t("recentReturns")}</h2><Link href="/returns">{t("viewAll")} <ArrowRight size={13} /></Link></div>
-                {recentReturns.length ? <div className="recent-return-list">{recentReturns.map((row, index) => (
-                  <Link href="/returns" className="recent-return-row" key={`${row._importId}-${row._rowIndex}`}>
-                    <span className="return-index">{String(index + 1).padStart(2, "0")}</span>
-                    <span className="recent-return-copy"><strong>{row.product || row.sku || row.orderId || t("unavailable")}</strong><small>{row.orderId || t("unavailable")} · {row.category}</small></span>
-                    <time>{formatDate(row.date, language)}</time>
-                  </Link>
-                ))}</div> : <EmptyState title={t("noReturns")} description={t("importReturnsHint")} action={<Link href="/import" className="text-link">{t("importData")} →</Link>} />}
-              </Card>
-              <Card className="dashboard-panel">
-                <div className="section-heading"><h2><AlertTriangle size={15} />{t("importantAlerts")}</h2></div>
-                <div className="alert-list">
-                  <Link href="/auditor" className="alert-row">
-                    <span className={audit.discrepancyCount ? "alert-mark alert-warning" : "alert-mark alert-good"}><AlertTriangle size={14} /></span>
-                    <span><strong>{audit.hasUsableOrders && audit.hasUsablePayments ? `${audit.discrepancyCount} ${t("discrepancies").toLowerCase()}` : t("financialReportsNeeded")}</strong><small>{audit.hasUsableOrders && audit.hasUsablePayments ? t("paymentCheckHint") : t("financialReportsHint")}</small></span>
-                    <ArrowRight size={14} />
-                  </Link>
-                  {!imports.some((item) => item.reportType === "products") && <Link href="/import" className="alert-row">
-                    <span className="alert-mark alert-neutral"><Box size={14} /></span><span><strong>{t("inventoryReportMissing")}</strong><small>{t("inventoryImportHint")}</small></span><ArrowRight size={14} />
-                  </Link>}
-                </div>
-              </Card>
-              <Card className="dashboard-panel">
-                <div className="section-heading"><h2><ShoppingBag size={15} />{t("recentTransactions")}</h2><Link href="/auditor">{t("auditor")} <ArrowRight size={13} /></Link></div>
-                {latestTransactions.length ? <div className="transaction-list">{latestTransactions.map((row, index) => (
-                  <div className="transaction-row" key={`${row.orderId}-${row.date}-${index}`}><div><strong>{row.orderId || t("unavailable")}</strong><small>{row.transactionType || t("payment")}</small></div><span className={row.amount < 0 ? "negative-value" : ""}>{formatMoney(row.amount ?? row.refund ?? row.fee, language)}</span></div>
-                ))}</div> : <p className="panel-empty">{t("noTransactions")}</p>}
-              </Card>
-            </aside>
+            </motion.div>
           </div>
+          <motion.div className="dashboard-lower" variants={rise}>
+            <Card className="dashboard-panel">
+              <div className="section-heading"><h2><PackageSearch size={16} />{t("recentReturns")}</h2><Link href="/returns">{t("viewAll")}<ChevronRight size={15} /></Link></div>
+              {recentReturns.length ? <div className="recent-return-list">{recentReturns.map((row, index) => (
+                <Link href="/returns" className="recent-return-row" key={`${row._importId}-${row._rowIndex}`}>
+                  <span className="return-index">{String(index + 1).padStart(2, "0")}</span>
+                  <span className="recent-return-copy"><strong>{row.product || row.sku || row.orderId || t("unavailable")}</strong><small>{row.orderId || t("unavailable")}, {row.category}</small></span>
+                  <time>{formatDate(row.date, language)}</time>
+                </Link>
+              ))}</div> : <EmptyState title={t("noReturns")} description={t("importReturnsHint")} action={<Link href="/import" className="text-link">{t("importData")}</Link>} />}
+            </Card>
+            <Card className="dashboard-panel">
+              <div className="section-heading"><h2><AlertTriangle size={16} />{t("importantAlerts")}</h2></div>
+              <div className="alert-list">
+                <Link href="/auditor" className="alert-row">
+                  <span className={audit.discrepancyCount ? "alert-mark alert-warning" : "alert-mark alert-good"}><AlertTriangle size={15} /></span>
+                  <span><strong>{audit.hasUsableOrders && audit.hasUsablePayments ? `${audit.discrepancyCount} ${t("discrepancies").toLowerCase()}` : t("financialReportsNeeded")}</strong><small>{audit.hasUsableOrders && audit.hasUsablePayments ? t("paymentCheckHint") : t("financialReportsHint")}</small></span>
+                  <ArrowRight size={15} />
+                </Link>
+                {!activeImports.some((item) => item.reportType === "products") && <Link href="/import" className="alert-row">
+                  <span className="alert-mark alert-neutral"><Box size={15} /></span><span><strong>{t("inventoryReportMissing")}</strong><small>{t("inventoryImportHint")}</small></span><ArrowRight size={15} />
+                </Link>}
+              </div>
+            </Card>
+            <Card className="dashboard-panel">
+              <div className="section-heading"><h2><FileClock size={16} />{t("recentActivity")}</h2><Link href="/history">{t("history")}<ChevronRight size={15} /></Link></div>
+              <div className="recent-return-list">
+                {recentImports.map((item) => (
+                  <div className="recent-return-row" key={item.id}>
+                    <span className="activity-dot" /><span className="recent-return-copy"><strong>{item.fileName}</strong><small>{translateReport(t, item.reportType)}</small></span><time>{formatDate(item.importedAt, language)}</time>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          </motion.div>
+        </motion.div>
+      )}
+      {hasData && (
+        <>
+          <AnimatePresence>
+            {aiOpen && (
+              <motion.section
+                id="ai-panel"
+                ref={panelRef}
+                className="card ai-panel"
+                role="dialog"
+                aria-labelledby="ai-panel-title"
+                tabIndex={-1}
+                onKeyDown={(event) => { if (event.key === "Escape") closeAi(); }}
+                initial={{ opacity: 0, scale: 0.96, y: 8 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 8 }}
+                transition={{ duration: 0.18, ease: easeOut }}
+              >
+                <div className="ai-head">
+                  <span className={`ai-orb ${chatBusy ? "ai-orb-busy" : ""}`} aria-hidden="true" />
+                  <div>
+                    <h2 id="ai-panel-title">{t("aiInventoryTitle")}</h2>
+                    <p><span className={`ai-status-dot ${aiReady ? "ai-status-ready" : ""}`} />{aiStatus === "checking" ? t("loading") : aiReady ? "Gemini 3.8 Flash" : t("aiNotConfigured")}</p>
+                  </div>
+                  {chat.length > 0 && <button type="button" className="icon-button ai-head-action" onClick={resetChat} aria-label={t("newChat")} title={t("newChat")}><MessageSquarePlus size={15} aria-hidden="true" /></button>}
+                </div>
+                <div
+                  className="ai-scroll"
+                  ref={scrollRef}
+                  tabIndex={0}
+                  role="region"
+                  aria-labelledby="ai-panel-title"
+                  onScroll={(event) => {
+                    const panel = event.currentTarget;
+                    stickToBottom.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 120;
+                  }}
+                >
+                  {/* aria-busy holds the announcement until the whole answer has arrived. */}
+                  <div className="ai-chat" role="log" aria-live="polite" aria-busy={chatBusy} aria-label={t("aiInventoryTitle")}>
+                    {chat.map((message, index) => (
+                      <motion.div
+                        key={index}
+                        className={`chat-msg ${message.role === "user" ? "chat-user" : "chat-assistant"} ${message.status === "error" ? "chat-error" : ""}`}
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.2, ease: easeOut }}
+                      >
+                        <span className="sr-only">{message.role === "user" ? t("chatYou") : t("chatAssistant")}: </span>
+                        {message.status === "error" ? t(`chatErrors.${message.errorCode}`)
+                          : message.status === "streaming" && !message.content ? <span className="chat-typing" aria-label={t("chatWriting")}><i /><i /><i /></span>
+                          : message.content}
+                        {message.truncated && <small className="chat-note">{t("chatTruncated")}</small>}
+                      </motion.div>
+                    ))}
+                  </div>
+                </div>
+                <div className="ai-foot">
+                  <form className="ai-composer" onSubmit={(event) => { event.preventDefault(); sendChat(chatInput); }}>
+                    <input
+                      ref={inputRef}
+                      type="text"
+                      maxLength={4000}
+                      value={chatInput}
+                      onChange={(event) => setChatInput(event.target.value)}
+                      placeholder={t("chatPlaceholder")}
+                      aria-label={t("chatPlaceholder")}
+                      disabled={!aiReady}
+                    />
+                    {chatBusy ? (
+                      <button type="button" className="ai-send" onClick={() => chatAbort.current?.abort()} aria-label={t("chatStop")} title={t("chatStop")}>
+                        <Square size={10} fill="currentColor" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button type="submit" className="ai-send" disabled={!aiReady || !chatInput.trim()} aria-label={t("chatSend")} title={t("chatSend")}>
+                        <SendHorizontal size={13} aria-hidden="true" />
+                      </button>
+                    )}
+                  </form>
+                </div>
+              </motion.section>
+            )}
+          </AnimatePresence>
+          <button ref={fabRef} type="button" className="ai-fab" aria-expanded={aiOpen} aria-controls={aiOpen ? "ai-panel" : undefined} onClick={() => setAiOpen((open) => !open)}>
+            {aiOpen ? <span className="ai-fab-icon"><X size={15} aria-hidden="true" /></span> : <span className={`ai-orb ${chatBusy ? "ai-orb-busy" : ""}`} aria-hidden="true" />}
+            {t("aiInventoryTitle")}
+          </button>
         </>
       )}
     </>

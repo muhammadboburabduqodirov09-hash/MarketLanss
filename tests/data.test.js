@@ -11,6 +11,12 @@ import assert from "node:assert/strict";
     inferReportTypeFromFileName,
     inferReportTypeFromHeaders,
   calculateReturns,
+  latestChange,
+  monthOverMonth,
+  calculateMonthlyTotals,
+  calculateMonthlyOrders,
+  calculateTimeSeries,
+  buildWorkspaceSummary,
   categorizeReturn,
   escapeCsv,
   inspectRows,
@@ -20,6 +26,7 @@ import assert from "node:assert/strict";
   parseUpload,
   recognizeColumns,
 } from "../src/lib/data.js";
+import { getActiveImports } from "../src/lib/imports.js";
 import { createDemoImports } from "../src/lib/demo.js";
 
 test("parses CSV with comma, semicolon, and tab delimiters", async () => {
@@ -172,6 +179,63 @@ test("maps values, normalizes locale numbers and dates, and retains ignored fiel
   assert.equal(normalizeDate("2026/03/04"), "2026-03-04");
 });
 
+test("groups dashboard orders and returns by real time intervals and date range", () => {
+  const imports = [
+    { reportType: "orders", rows: [
+      { orderId: "A", date: "2026-01-10", amount: 100, quantity: 2 },
+      { orderId: "A", date: "2026-01-11", amount: 50, quantity: 1 },
+      { orderId: "B", date: "2026-03-10", amount: 200, quantity: 3 },
+    ] },
+    { reportType: "returns", rows: [
+      { orderId: "A", date: "2026-01-20", quantity: 1, returnReason: "Damaged" },
+    ] },
+  ];
+  const monthly = calculateTimeSeries(imports, "monthly");
+  assert.deepEqual(monthly.map((row) => [row.label, row.orders, row.revenue, row.returns]), [
+    ["2026-01", 1, 150, 1],
+    ["2026-03", 1, 200, 0],
+  ]);
+  const firstQuarter = calculateTimeSeries(imports, "quarterly", { start: "2026-01-01", end: "2026-03-31" });
+  assert.equal(firstQuarter.length, 1);
+  assert.equal(firstQuarter[0].label, "Q1 2026");
+  assert.equal(firstQuarter[0].orders, 2);
+  assert.equal(firstQuarter[0].revenue, 350);
+});
+
+test("archived imports are excluded from active analytics but remain recoverable", () => {
+  const active = { id: "current", reportType: "orders", rows: [] };
+  const archived = { id: "old", reportType: "orders", rows: [], isActive: false };
+  assert.deepEqual(getActiveImports([active, archived]), [active]);
+});
+
+test("rejects invalid calendar dates and preserves locale number formats", () => {
+  assert.equal(normalizeDate("2026-02-30"), "");
+  assert.equal(normalizeDate("31/02/2026"), "");
+  assert.equal(normalizeNumber("1.234,56"), 1234.56);
+  assert.equal(normalizeNumber("1,234.56"), 1234.56);
+  assert.equal(normalizeNumber("1 234,56"), 1234.56);
+  assert.equal(normalizeNumber("(2,50)"), -2.5);
+});
+
+test("calculates dated COGS and gross profit per product", () => {
+  const imports = [
+    { reportType: "orders", rows: [
+      { orderId: "A", product: "Lamp", sku: "L-1", quantity: 2, unitPrice: 100, date: "2026-01-10" },
+      { orderId: "B", product: "Lamp", sku: "L-1", quantity: 1, unitPrice: 100, date: "2026-07-10" },
+    ] },
+  ];
+  const costs = [
+    { key: "l-1", effectiveDate: "2026-01-01", purchaseCost: 30, manufacturingCost: 5, packagingCost: 5, additionalCost: 0 },
+    { key: "l-1", effectiveDate: "2026-06-01", purchaseCost: 40, manufacturingCost: 5, packagingCost: 5, additionalCost: 2 },
+  ];
+  const lamp = calculateProductCatalog(imports, [], costs)[0];
+  assert.equal(lamp.profitability.revenue, 300);
+  assert.equal(lamp.profitability.cogs, 132);
+  assert.equal(lamp.profitability.grossProfit, 168);
+  assert.equal(lamp.profitability.grossMargin, 0.56);
+  assert.equal(lamp.profitability.unitCost, 52);
+});
+
 test("treats a positive jump from zero sales as a real gain without crashing", () => {
   const insights = calculateInventoryInsights([
     { reportType: "products", rows: [{ product: "Desk lamp", sku: "L-1", stockQuantity: 10 }] },
@@ -305,4 +369,58 @@ test("demo records are linked consistently and include intentional audit cases",
 test("CSV export escapes formulas without changing numeric negatives", () => {
   assert.equal(escapeCsv("=1+1"), "\"'=1+1\"");
   assert.equal(escapeCsv(-12), "\"-12\"");
+});
+
+test("latestChange compares the last two values as a fraction", () => {
+  assert.equal(latestChange([100, 125]), 0.25);
+  assert.equal(latestChange([50, 200, 150]), -0.25);
+});
+
+test("latestChange is null when there is nothing meaningful to compare", () => {
+  assert.equal(latestChange([100]), null);
+  assert.equal(latestChange([]), null);
+  assert.equal(latestChange([0, 40]), null);
+  assert.equal(latestChange([100, Number.NaN]), null);
+});
+
+test("monthOverMonth compares the last two months when they are consecutive", () => {
+  assert.equal(monthOverMonth([{ month: "2026-08", value: 100 }, { month: "2026-09", value: 150 }], "value"), 0.5);
+  assert.equal(monthOverMonth([{ month: "2025-12", value: 200 }, { month: "2026-01", value: 100 }], "value"), -0.5);
+});
+
+test("monthOverMonth is null when the last two months are not next to each other", () => {
+  assert.equal(monthOverMonth([{ month: "2026-01", value: 100 }, { month: "2026-03", value: 150 }], "value"), null);
+  assert.equal(monthOverMonth([{ month: "2026-03", value: 150 }], "value"), null);
+  assert.equal(monthOverMonth([], "value"), null);
+});
+
+test("calculateMonthlyTotals only creates months from priced orders, refunds and returns", () => {
+  const imports = [
+    { reportType: "orders", rows: [{ date: "2026-01-05", amount: 10 }, { date: "2026-02-03", amount: null }] },
+    { reportType: "payments", rows: [{ date: "2026-03-01", transactionType: "refund", amount: -4 }] },
+  ];
+  assert.deepEqual(calculateMonthlyTotals(imports), [
+    { month: "2026-01", revenue: 10, refunds: 0, returns: 0 },
+    { month: "2026-03", revenue: 0, refunds: 4, returns: 0 },
+  ]);
+});
+
+test("calculateMonthlyOrders counts dated order rows per month", () => {
+  const imports = [{ reportType: "orders", rows: [{ date: "2026-01-05" }, { date: "2026-01-09" }, { date: "" }, { date: "2026-02-01" }] }];
+  assert.deepEqual(calculateMonthlyOrders(imports), [{ month: "2026-01", orders: 2 }, { month: "2026-02", orders: 1 }]);
+});
+
+test("buildWorkspaceSummary is compact and leaves out customer details", () => {
+  const imports = createDemoImports();
+  const summary = buildWorkspaceSummary(imports);
+  const json = JSON.stringify(summary);
+  assert.ok(summary.monthly.length > 0 && summary.monthly.length <= 18);
+  assert.ok(summary.inventory.length <= 25);
+  assert.equal(typeof summary.returns.totalReturns, "number");
+  assert.equal(typeof summary.payments.discrepancyCount, "number");
+  assert.ok(json.length < 60000, `summary is ${json.length} characters`);
+  const customerValues = imports.flatMap((item) => item.rows).flatMap((row) =>
+    Object.entries(row).filter(([key, value]) => /^customer/i.test(key) && typeof value === "string" && value.length > 3).map(([, value]) => value));
+  assert.ok(customerValues.length > 0, "demo data should contain customer fields to check against");
+  for (const value of customerValues) assert.equal(json.includes(value), false, `summary leaks ${value}`);
 });

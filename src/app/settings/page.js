@@ -7,13 +7,13 @@ import { Button, Card, ErrorMessage, PageHeader, SuccessMessage } from "@/compon
 import { createInventoryImport, parseUpload } from "@/lib/data";
 
 export default function SettingsPage() {
-  const { imports, language, t, save, notify } = useApp();
+  const { imports, stockOverrides, language, t, save, notify } = useApp();
   const inventoryFileInput = useRef(null);
   const [inventoryFile, setInventoryFile] = useState(null);
   const [inventoryBusy, setInventoryBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const activeInventory = imports.filter((item) => item.reportType === "products").at(-1);
+  const activeInventory = imports.filter((item) => item.reportType === "products" && item.isActive !== false).at(-1);
 
   async function deleteData() {
     if (!window.confirm(t("deleteAllConfirm"))) return;
@@ -42,8 +42,10 @@ export default function SettingsPage() {
         rows: parsed.rows,
         parseWarnings: parsed.parseWarnings,
       });
-      const otherImports = imports.filter((item) => item.reportType !== "products");
-      await save([...otherImports, inventoryImport], language, []);
+      const previousImports = imports.map((item) => item.reportType === "products" && item.isActive !== false
+        ? { ...item, isActive: false }
+        : item);
+      await save([...previousImports, { ...inventoryImport, isActive: true }], language, stockOverrides);
       setInventoryFile(null);
       if (inventoryFileInput.current) inventoryFileInput.current.value = "";
       setSuccess(t("inventorySourceDone"));

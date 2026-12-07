@@ -2,7 +2,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getMongoStoreCollection } from "@/lib/mongodb";
+import { readJsonBody } from "@/lib/gemini";
+import { getStoreSql } from "@/lib/db";
 
 export const runtime = "nodejs";
 const root = process.cwd();
@@ -20,6 +21,7 @@ const schema = z.object({
       z.string().max(500),
       z.object({ key: z.string().max(100), count: z.number().int().nonnegative().optional() }),
     ])).max(100),
+    isActive: z.boolean().default(true),
     isDemo: z.boolean().optional(),
     sourceHeaders: z.array(z.string().max(256)).max(1000).optional(),
   })).max(250),
@@ -27,16 +29,22 @@ const schema = z.object({
     key: z.string().max(256),
     stockQuantity: z.number().int().min(0).max(100000000),
   })).max(100000).default([]),
+  productCosts: z.array(z.object({
+    key: z.string().max(256),
+    effectiveDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    purchaseCost: z.number().nonnegative().max(100000000).nullable(),
+    manufacturingCost: z.number().nonnegative().max(100000000).nullable(),
+    packagingCost: z.number().nonnegative().max(100000000).nullable(),
+    additionalCost: z.number().nonnegative().max(100000000).nullable(),
+  })).max(100000).default([]),
   language: z.enum(["en", "ru", "uz"]).default("en"),
 });
 
 async function loadStore() {
-  const collection = await getMongoStoreCollection();
-  if (collection) {
-    const saved = await collection.findOne({ _id: "main" });
-    return saved
-      ? { imports: saved.imports, stockOverrides: saved.stockOverrides ?? [], language: saved.language }
-      : { imports: [], stockOverrides: [], language: "en" };
+  const sql = await getStoreSql();
+  if (sql) {
+    const [row] = await sql`select data from app_store where id = 'main'`;
+    return row?.data ?? { imports: [], stockOverrides: [], language: "en" };
   }
 
   try {
@@ -48,9 +56,11 @@ async function loadStore() {
 }
 
 async function saveStore(store) {
-  const collection = await getMongoStoreCollection();
-  if (collection) {
-    await collection.replaceOne({ _id: "main" }, store, { upsert: true });
+  const sql = await getStoreSql();
+  if (sql) {
+    await sql`
+      insert into app_store (id, data) values ('main', ${JSON.stringify(store)}::jsonb)
+      on conflict (id) do update set data = excluded.data, updated_at = now()`;
     return;
   }
 
@@ -72,8 +82,9 @@ export async function GET() {
 
 export async function PUT(request) {
   try {
-    const body = await request.json();
-    const parsed = schema.safeParse(body);
+    const body = await readJsonBody(request, 5_000_000);
+    if (body.error) return NextResponse.json({ error: body.error }, { status: body.status });
+    const parsed = schema.safeParse(body.data);
     if (!parsed.success) return NextResponse.json({ error: "The submitted data did not pass validation.", details: parsed.error.issues }, { status: 400 });
     await saveStore(parsed.data);
     return NextResponse.json({ ok: true });

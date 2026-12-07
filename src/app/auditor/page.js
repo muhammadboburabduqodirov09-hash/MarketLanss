@@ -45,9 +45,9 @@ function exportRows(rows, t) {
 }
 
 export default function AuditorPage() {
-  const { imports, t, language } = useApp();
-  const orderReports = imports.filter((item) => item.reportType === "orders");
-  const paymentReports = imports.filter((item) => item.reportType === "payments");
+  const { activeImports, t, language } = useApp();
+  const orderReports = activeImports.filter((item) => item.reportType === "orders");
+  const paymentReports = activeImports.filter((item) => item.reportType === "payments");
   const [orderId, setOrderId] = useState("");
   const [paymentId, setPaymentId] = useState("");
   const [query, setQuery] = useState("");

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Search, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { Archive, ArchiveRestore, Search, Trash2 } from "lucide-react";
 import { useApp } from "@/components/app-context";
 import { Badge, Button, Card, EmptyState, ErrorMessage, PageHeader, formatDate } from "@/components/ui";
 import { reportLabels } from "@/lib/data";
@@ -12,10 +13,13 @@ export default function HistoryPage() {
   const { imports, t, language, save } = useApp();
   const [query, setQuery] = useState("");
   const [reportType, setReportType] = useState("all");
+  const [bucket, setBucket] = useState("active");
   const [selected, setSelected] = useState(null);
   const [error, setError] = useState("");
   const rows = [...imports].sort((a, b) => b.importedAt.localeCompare(a.importedAt)).filter((item) =>
-    item.fileName.toLowerCase().includes(query.toLowerCase()) && (reportType === "all" || item.reportType === reportType),
+    (bucket === "archived" ? item.isActive === false : item.isActive !== false)
+    && item.fileName.toLowerCase().includes(query.toLowerCase())
+    && (reportType === "all" || item.reportType === reportType),
   );
 
   async function remove(item) {
@@ -29,11 +33,28 @@ export default function HistoryPage() {
     }
   }
 
+  async function setImportActive(item, isActive) {
+    try {
+      setError("");
+      await save(imports.map((entry) => entry.id === item.id ? { ...entry, isActive } : entry));
+    } catch (saveError) {
+      setError(saveError.message);
+    }
+  }
+
   return (
     <>
       <PageHeader title={t("historyTitle")} description={t("historySub")} />
       <ErrorMessage>{error}</ErrorMessage>
       <Card className="section-card">
+        <div className="history-tabs" role="tablist" aria-label={t("historyGroups")}>
+          <button type="button" role="tab" aria-selected={bucket === "active"} className={bucket === "active" ? "history-tab-active" : ""} onClick={() => { setBucket("active"); setSelected(null); }}>
+            {t("currentlyUsed")} <span>{imports.filter((item) => item.isActive !== false).length}</span>
+          </button>
+          <button type="button" role="tab" aria-selected={bucket === "archived"} className={bucket === "archived" ? "history-tab-active" : ""} onClick={() => { setBucket("archived"); setSelected(null); }}>
+            {t("previousFiles")} <span>{imports.filter((item) => item.isActive === false).length}</span>
+          </button>
+        </div>
         <div className="toolbar">
           <label className="field search-field"><Search size={15} /><span className="sr-only">{t("search")}</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("search")} /></label>
           <label className="field">{t("reportType")}<select value={reportType} onChange={(event) => setReportType(event.target.value)}><option value="all">{t("all")}</option>{Object.entries(reportLabels).map(([value]) => <option value={value} key={value}>{translateReport(t, value)}</option>)}</select></label>
@@ -42,9 +63,16 @@ export default function HistoryPage() {
           <thead><tr><th>{t("file")}</th><th>{t("reportType")}</th><th>{t("date")}</th><th>{t("records")}</th><th>{t("status")}</th><th>{t("warnings")}</th><th>{t("actions")}</th></tr></thead>
           <tbody>{rows.map((item) => <tr key={item.id}>
             <td className="table-primary">{item.fileName}</td><td>{translateReport(t, item.reportType)}</td><td>{formatDate(item.importedAt, language)}</td><td>{item.rows.length.toLocaleString()}</td>
-            <td><Badge tone={item.isDemo ? "blue" : "success"}>{item.isDemo ? t("demo") : t("imported")}</Badge></td>
+            <td><Badge tone={item.isActive === false ? "neutral" : item.isDemo ? "blue" : "success"}>{item.isActive === false ? t("archived") : item.isDemo ? t("demo") : t("currentlyUsed")}</Badge></td>
             <td>{item.warnings.length ? <Badge tone="warning">{item.warnings.length} {t("warnings").toLowerCase()}</Badge> : "—"}</td>
-            <td><div className="page-actions"><button className="text-link" onClick={() => setSelected(selected === item.id ? null : item.id)}>{selected === item.id ? t("close") : t("details")}</button><Button variant="danger" className="icon-only-button" onClick={() => remove(item)} aria-label={`${t("delete")} ${item.fileName}`}><Trash2 size={14} /></Button></div></td>
+            <td><div className="page-actions">
+              <Link className="text-link" href={`/history/${encodeURIComponent(item.id)}`}>{t("correctFile")}</Link>
+              <button className="text-link" onClick={() => setSelected(selected === item.id ? null : item.id)}>{selected === item.id ? t("close") : t("details")}</button>
+              <Button variant="secondary" className="icon-only-button" onClick={() => setImportActive(item, item.isActive === false)} aria-label={`${item.isActive === false ? t("restoreImport") : t("archiveImport")} ${item.fileName}`}>
+                {item.isActive === false ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+              </Button>
+              <Button variant="danger" className="icon-only-button" onClick={() => remove(item)} aria-label={`${t("delete")} ${item.fileName}`}><Trash2 size={14} /></Button>
+            </div></td>
           </tr>)}</tbody>
         </table></div>}
         {selected && imports.some((item) => item.id === selected) && (() => {

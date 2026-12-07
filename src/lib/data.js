@@ -174,21 +174,52 @@ export function normalizeNumber(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (value === null || value === undefined || String(value).trim() === "") return null;
 
-  const text = String(value).trim().replace(/\u2212/g, "-").replace(/\s+/g, "").replace(/[^\d,\.\-+()eE]/g, "");
+  let text = String(value).trim().replace(/\u2212/g, "-").replace(/[^\d,\.\-+()eE\s]/g, "");
+  text = text.replace(/\s+/g, "");
   const negativeParentheses = text.startsWith("(") && text.endsWith(")");
-  const cleaned = text.replace(/[()]/g, "");
-  const lastComma = cleaned.lastIndexOf(",");
-  const lastDot = cleaned.lastIndexOf(".");
-  const trimmed = cleaned.replace(/[^\d,\.\-+eE]/g, "");
-  const decimalText = (() => {
-    if (lastComma > lastDot) return trimmed.replace(/\./g, "").replace(",", ".");
-    return trimmed.replace(/,/g, "");
-  })();
+  text = text.replace(/[()]/g, "");
+  if (!text) return null;
 
-  if (!/[\d]/.test(decimalText)) return null;
-  const result = Number(decimalText);
+  const comma = text.lastIndexOf(",");
+  const dot = text.lastIndexOf(".");
+  let normalized;
+  if (comma >= 0 && dot >= 0) {
+    normalized = comma > dot
+      ? text.replace(/\./g, "").replace(",", ".").replace(/,/g, "")
+      : text.replace(/,/g, "");
+  } else if (comma >= 0) {
+    const parts = text.split(",");
+    normalized = parts.length === 2 && parts[1].length <= 2
+      ? `${parts[0].replace(/\./g, "")}.${parts[1]}`
+      : text.replace(/,/g, "");
+  } else if (dot >= 0) {
+    const parts = text.split(".");
+    normalized = parts.length === 2 && parts[1].length === 3
+      ? parts[0] + parts[1]
+      : text;
+  } else {
+    normalized = text;
+  }
+
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(normalized)) return null;
+  const result = Number(normalized);
   if (!Number.isFinite(result)) return null;
   return negativeParentheses ? -Math.abs(result) : result;
+}
+
+export function detectNumberFormat(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  if (text.includes(",") && text.includes(".")) return text.lastIndexOf(",") > text.lastIndexOf(".") ? "1.234,56" : "1,234.56";
+  if (text.includes(",")) {
+    const fraction = text.split(",").at(-1);
+    return /^[0-9]{1,2}$/.test(fraction) ? "1.234,56" : "1,234";
+  }
+  if (text.includes(".")) {
+    const fraction = text.split(".").at(-1);
+    return /^[0-9]{3}$/.test(fraction) ? "1.234 or 1.234" : "1.234";
+  }
+  return "integer";
 }
 
 export function normalizeDate(value) {
@@ -200,7 +231,16 @@ export function normalizeDate(value) {
   if (value === null || value === undefined || String(value).trim() === "") return "";
 
   const source = String(value).trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(source)) return source;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(source)) {
+    const [year, month, day] = source.split("-").map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day
+      ? source : "";
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T\s]/.test(source)) {
+    const parsed = new Date(source);
+    return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
+  }
   const yearFirstSlashMatch = source.match(/^(\d{4})[/.](\d{1,2})[/.](\d{1,2})$/);
   if (yearFirstSlashMatch) {
     const [, year, month, day] = yearFirstSlashMatch;
@@ -218,10 +258,12 @@ export function normalizeDate(value) {
   if (slashMatch) {
     const [, first, second, rawYear] = slashMatch;
     const year = rawYear.length === 2 ? `20${rawYear}` : rawYear;
-    const monthNumber = Number(first);
-    const dayNumber = Number(second);
-    const day = monthNumber > 12 ? monthNumber : dayNumber;
-    const month = monthNumber > 12 ? dayNumber : monthNumber;
+    const firstNumber = Number(first);
+    const secondNumber = Number(second);
+    const month = firstNumber > 12 ? secondNumber : firstNumber;
+    const day = firstNumber > 12 ? firstNumber : secondNumber;
+    const date = new Date(Date.UTC(Number(year), month - 1, day));
+    if (date.getUTCFullYear() !== Number(year) || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return "";
     return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
   }
 
@@ -524,7 +566,11 @@ export function calculateInventoryInsights(imports) {
   });
 }
 
-export function calculateProductCatalog(imports, stockOverrides = [], now = new Date()) {
+export function calculateProductCatalog(imports, stockOverrides = [], productCosts = [], now = new Date()) {
+  if (productCosts instanceof Date) {
+    now = productCosts;
+    productCosts = [];
+  }
   const products = new Map();
   const productKey = (row) => String(row.sku || row.product || "").trim().toLowerCase();
   const getProduct = (row) => {
@@ -575,6 +621,81 @@ export function calculateProductCatalog(imports, stockOverrides = [], now = new 
     if (daysAgo < 365) product.sales.year += units;
   });
 
+  const costsByKey = new Map();
+  productCosts.forEach((cost) => {
+    if (!cost.key || !/^\d{4}-\d{2}-\d{2}$/.test(cost.effectiveDate || "")) return;
+    if (!costsByKey.has(cost.key)) costsByKey.set(cost.key, []);
+    costsByKey.get(cost.key).push(cost);
+  });
+  costsByKey.forEach((records, key) => records.sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate)));
+
+  const unitCostAt = (key, date) => {
+    const records = costsByKey.get(key);
+    if (!records?.length) return null;
+    let effective = null;
+    for (const record of records) {
+      if (record.effectiveDate <= (date || today)) effective = record;
+    }
+    if (!effective) return null;
+    const total = [effective.purchaseCost, effective.manufacturingCost, effective.packagingCost, effective.additionalCost]
+      .reduce((sum, value) => sum + (Number.isFinite(value) ? value : 0), 0);
+    return total > 0 ? total : null;
+  };
+
+  const feesByOrder = new Map();
+  const refundsByOrder = new Map();
+  imports.filter((item) => item.reportType === "payments").flatMap((item) => item.rows).forEach((row) => {
+    if (!row.orderId) return;
+    const amount = Number.isFinite(row.amount) ? row.amount : null;
+    if (row.transactionType === "fee" || (row.transactionType !== "refund" && Number.isFinite(row.fee))) {
+      feesByOrder.set(row.orderId, (feesByOrder.get(row.orderId) ?? 0) + Math.abs(row.fee ?? (amount < 0 ? amount : 0)));
+    }
+    if (row.transactionType === "refund" || Number.isFinite(row.refund)) {
+      refundsByOrder.set(row.orderId, (refundsByOrder.get(row.orderId) ?? 0) + Math.abs(row.refund ?? (amount < 0 ? amount : 0)));
+    }
+  });
+
+  [...products.values()].forEach((product) => {
+    let revenue = 0;
+    let cogs = 0;
+    let costsAvailable = true;
+    let datedUnits = 0;
+    let refunds = 0;
+    let fees = 0;
+    imports.filter((item) => item.reportType === "orders").flatMap((item) => item.rows).forEach((row) => {
+      if (String(row.sku || row.product || "").trim().toLowerCase() !== product.key) return;
+      const units = Number.isFinite(row.quantity) ? Math.max(0, row.quantity) : 1;
+      const orderRevenue = row.amount ?? (Number.isFinite(row.unitPrice) ? row.unitPrice * units : null);
+      if (Number.isFinite(orderRevenue)) revenue += orderRevenue;
+      const unitCost = unitCostAt(product.key, row.date);
+      if (Number.isFinite(unitCost)) cogs += unitCost * units;
+      else costsAvailable = false;
+      datedUnits += units;
+      if (row.orderId) {
+        refunds += refundsByOrder.get(row.orderId) ?? 0;
+        fees += feesByOrder.get(row.orderId) ?? 0;
+      }
+    });
+    const grossProfit = costsAvailable ? revenue - cogs : null;
+    const grossMargin = grossProfit !== null && revenue !== 0 ? grossProfit / revenue : null;
+    const netProfit = grossProfit !== null ? grossProfit - refunds - fees : null;
+    const netMargin = netProfit !== null && revenue !== 0 ? netProfit / revenue : null;
+    const latestCost = unitCostAt(product.key, today);
+    product.profitability = {
+      revenue,
+      cogs: costsAvailable ? cogs : null,
+      grossProfit,
+      grossMargin,
+      fees,
+      refunds,
+      netProfit,
+      netMargin,
+      unitCost: latestCost,
+      costsAvailable,
+      datedUnits,
+    };
+  });
+
   const overrides = new Map(stockOverrides.map((item) => [item.key, item.stockQuantity]));
   return [...products.values()].map((product) => ({
     ...product,
@@ -592,4 +713,170 @@ export function makeCsv(rows) {
   if (!rows.length) return "";
   const headers = Object.keys(rows[0]);
   return [headers.map(escapeCsv).join(","), ...rows.map((row) => headers.map((key) => escapeCsv(row[key])).join(","))].join("\r\n");
+}
+
+// Fractional change between the last two values (0.25 = +25%); null when there is no fair comparison.
+export function latestChange(values) {
+  if (values.length < 2) return null;
+  const [previous, current] = values.slice(-2);
+  if (!Number.isFinite(previous) || !Number.isFinite(current) || previous === 0) return null;
+  return (current - previous) / Math.abs(previous);
+}
+
+// Change of `key` between the last two rows (sorted "YYYY-MM"); null unless those are consecutive months,
+// so a gap or a month that only another report filled never reads as a real month-over-month move.
+export function monthOverMonth(rows, key) {
+  if (rows.length < 2) return null;
+  const [previous, current] = rows.slice(-2);
+  const index = (month) => { const [year, monthNumber] = month.split("-").map(Number); return year * 12 + monthNumber; };
+  if (index(current.month) - index(previous.month) !== 1) return null;
+  return latestChange([previous[key], current[key]]);
+}
+
+// Chart buckets per "YYYY-MM" ("Undated" sorts last): only finite revenue, refunds and return records create a month.
+export function calculateMonthlyTotals(imports) {
+  const months = new Map();
+  const getMonth = (date) => {
+    const key = /^\d{4}-\d{2}/.test(date || "") ? date.slice(0, 7) : "Undated";
+    if (!months.has(key)) months.set(key, { month: key, revenue: 0, refunds: 0, returns: 0 });
+    return months.get(key);
+  };
+
+  imports.filter((item) => item.reportType === "orders").flatMap((item) => item.rows).forEach((row) => {
+    const revenue = row.amount ?? (Number.isFinite(row.unitPrice) && Number.isFinite(row.quantity) ? row.unitPrice * row.quantity : null);
+    if (Number.isFinite(revenue)) getMonth(row.date).revenue += revenue;
+  });
+  imports.filter((item) => item.reportType === "payments").flatMap((item) => item.rows).forEach((row) => {
+    if (row.transactionType !== "refund" && !Number.isFinite(row.refund)) return;
+    const refund = row.refund ?? row.amount;
+    if (Number.isFinite(refund)) getMonth(row.date).refunds += Math.abs(refund);
+  });
+  calculateReturns(imports).records.forEach((row) => { getMonth(row.date).returns += 1; });
+
+  return [...months.values()].sort((first, second) => first.month.localeCompare(second.month));
+}
+
+// Dated order rows per month, kept apart from the chart buckets so orders without a price don't add chart points.
+export function calculateMonthlyOrders(imports) {
+  const counts = new Map();
+  imports.filter((item) => item.reportType === "orders").flatMap((item) => item.rows).forEach((row) => {
+    if (!/^\d{4}-\d{2}/.test(row.date || "")) return;
+    const month = row.date.slice(0, 7);
+    counts.set(month, (counts.get(month) ?? 0) + 1);
+  });
+  return [...counts].map(([month, orders]) => ({ month, orders })).sort((first, second) => first.month.localeCompare(second.month));
+}
+
+export function calculateTimeSeries(imports, grouping = "monthly", range = {}) {
+  const start = range.start ? `${range.start}T00:00:00Z` : "";
+  const end = range.end ? `${range.end}T23:59:59Z` : "";
+  const buckets = new Map();
+  const orderIds = new Map();
+
+  const bucketKey = (date) => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(date || "")) return null;
+    const parsed = new Date(`${date.slice(0, 10)}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime())) return null;
+    const year = parsed.getUTCFullYear();
+    const month = parsed.getUTCMonth();
+    if (grouping === "daily") return { key: date.slice(0, 10), label: date.slice(0, 10) };
+    if (grouping === "weekly") {
+      const first = new Date(Date.UTC(year, month, parsed.getUTCDate()));
+      const monday = new Date(first);
+      monday.setUTCDate(first.getUTCDate() - ((first.getUTCDay() + 6) % 7));
+      return { key: monday.toISOString().slice(0, 10), label: monday.toISOString().slice(0, 10) };
+    }
+    if (grouping === "twoMonths") {
+      const startMonth = month - (month % 2);
+      return { key: `${year}-${String(startMonth + 1).padStart(2, "0")}`, label: `${year}-${String(startMonth + 1).padStart(2, "0")}` };
+    }
+    if (grouping === "quarterly") {
+      const quarter = Math.floor(month / 3) + 1;
+      return { key: `${year}-Q${quarter}`, label: `Q${quarter} ${year}` };
+    }
+    if (grouping === "sixMonths") {
+      const half = month < 6 ? 1 : 2;
+      return { key: `${year}-H${half}`, label: `${year}-H${half}` };
+    }
+    if (grouping === "yearly") return { key: String(year), label: String(year) };
+    return { key: `${year}-${String(month + 1).padStart(2, "0")}`, label: `${year}-${String(month + 1).padStart(2, "0")}` };
+  };
+
+  const add = (date, revenue, refund, units, orderId, isReturn) => {
+    if (!/^\d{4}-\d{2}-\d{2}/.test(date || "")) return;
+    if (start && date < start.slice(0, 10)) return;
+    if (end && date > end.slice(0, 10)) return;
+    const bucket = bucketKey(date);
+    if (!bucket) return;
+    if (!buckets.has(bucket.key)) buckets.set(bucket.key, { key: bucket.key, label: bucket.label, orders: 0, units: 0, revenue: 0, refunds: 0, returns: 0 });
+    const item = buckets.get(bucket.key);
+    item.revenue += Number.isFinite(revenue) ? revenue : 0;
+    item.refunds += Number.isFinite(refund) ? Math.abs(refund) : 0;
+    item.units += Number.isFinite(units) ? units : 0;
+    item.returns += isReturn ? 1 : 0;
+    if (orderId) {
+      if (!orderIds.has(bucket.key)) orderIds.set(bucket.key, new Set());
+      orderIds.get(bucket.key).add(String(orderId));
+    }
+  };
+
+  imports.filter((item) => item.reportType === "orders").flatMap((item) => item.rows).forEach((row) => {
+    const revenue = row.amount ?? (Number.isFinite(row.unitPrice) && Number.isFinite(row.quantity) ? row.unitPrice * row.quantity : null);
+    add(row.date, revenue, 0, row.quantity, row.orderId, false);
+  });
+  imports.filter((item) => item.reportType === "payments").flatMap((item) => item.rows).forEach((row) => {
+    if (row.transactionType !== "refund" && !Number.isFinite(row.refund)) return;
+    add(row.date, 0, row.refund ?? row.amount, 0, null, false);
+  });
+  calculateReturns(imports).records.forEach((row) => add(row.date, 0, 0, row.quantity, null, true));
+
+  const rows = [...buckets.values()];
+  rows.forEach((item) => { item.orders = orderIds.get(item.key)?.size ?? 0; });
+  return rows.sort((first, second) => first.key.localeCompare(second.key));
+}
+
+const roundTo = (value, places = 2) => (Number.isFinite(value) ? Math.round(value * 10 ** places) / 10 ** places : null);
+
+// What the AI assistant may see: aggregates, product names and SKUs only. Customer names, contacts,
+// IDs and free-text feedback never leave the browser.
+export function buildWorkspaceSummary(imports) {
+  const orders = new Map(calculateMonthlyOrders(imports).map((item) => [item.month, item.orders]));
+  const audit = calculatePaymentAudit(imports);
+  const returns = calculateReturns(imports);
+  return {
+    reportRows: imports.reduce((counts, item) => ({ ...counts, [item.reportType]: (counts[item.reportType] ?? 0) + item.rows.length }), {}),
+    monthly: calculateMonthlyTotals(imports).slice(-18).map((item) => ({
+      month: item.month,
+      revenue: roundTo(item.revenue),
+      refunds: roundTo(item.refunds),
+      returns: item.returns,
+      orders: orders.get(item.month) ?? 0,
+    })),
+    payments: {
+      ordersChecked: audit.orderCount,
+      matched: audit.matchedCount,
+      discrepancyCount: audit.discrepancyCount,
+      expectedTotal: roundTo(audit.expectedTotal),
+      recordedTotal: roundTo(audit.actualTotal),
+      netDifference: roundTo(audit.differenceTotal),
+    },
+    returns: {
+      totalReturns: returns.totalReturns,
+      returnRatePercent: returns.returnRate === null ? null : roundTo(returns.returnRate * 100, 1),
+      returnedOrders: returns.returnedOrderCount,
+      orders: returns.orderCount,
+      reasons: [...returns.categoryCounts].sort((first, second) => second.value - first.value).slice(0, 8),
+      mostReturnedProducts: returns.productCounts.slice(0, 10),
+    },
+    inventory: calculateInventoryInsights(imports).slice(0, 25).map((item) => ({
+      name: item.name,
+      sku: item.sku,
+      stock: item.stock,
+      averageMonthlyDemand: roundTo(item.averageMonthlyDemand, 1),
+      latestMonth: item.latestMonth,
+      latestUnits: item.latestUnits,
+      change: roundTo(item.change),
+    })),
+    currency: "Amounts use the units and currency of the source reports; nothing is converted.",
+  };
 }
