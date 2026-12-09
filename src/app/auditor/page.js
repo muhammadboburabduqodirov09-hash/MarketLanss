@@ -5,6 +5,7 @@ import { Download, Search } from "lucide-react";
 import { useApp } from "@/components/app-context";
 import { Badge, Button, Card, EmptyState, ErrorMessage, PageHeader, StatCard, formatDate, formatMoney } from "@/components/ui";
 import { calculatePaymentAudit, escapeCsv } from "@/lib/data";
+import { getImportDateRange } from "@/lib/imports";
 
 const statusKey = {
   matched: "matchedStatus",
@@ -74,12 +75,22 @@ export default function AuditorPage() {
         <div className="toolbar">
           <label className="field">{t("orderFile")}
             <select value={orderReport?.id || ""} onChange={(event) => setOrderId(event.target.value)} required>
-              {orderReports.map((item) => <option key={item.id} value={item.id}>{item.fileName} · {formatDate(item.importedAt, language)}{item.isDemo ? ` · ${t("demo")}` : ""}</option>)}
+              {orderReports.map((item) => {
+                const range = getImportDateRange(item);
+                return <option key={item.id} value={item.id}>
+                  {item.fileName} · {range ? `${range.start} – ${range.end}` : t("coverageUnavailable")} · {formatDate(item.importedAt, language)}{item.isDemo ? ` · ${t("demo")}` : ""}
+                </option>;
+              })}
             </select>
           </label>
           <label className="field">{t("paymentFile")}
             <select value={paymentReport?.id || ""} onChange={(event) => setPaymentId(event.target.value)} required>
-              {paymentReports.map((item) => <option key={item.id} value={item.id}>{item.fileName} · {formatDate(item.importedAt, language)}{item.isDemo ? ` · ${t("demo")}` : ""}</option>)}
+              {paymentReports.map((item) => {
+                const range = getImportDateRange(item);
+                return <option key={item.id} value={item.id}>
+                  {item.fileName} · {range ? `${range.start} – ${range.end}` : t("coverageUnavailable")} · {formatDate(item.importedAt, language)}{item.isDemo ? ` · ${t("demo")}` : ""}
+                </option>;
+              })}
             </select>
           </label>
         </div>

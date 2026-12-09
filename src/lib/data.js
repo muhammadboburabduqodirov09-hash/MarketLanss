@@ -880,3 +880,88 @@ export function buildWorkspaceSummary(imports) {
     currency: "Amounts use the units and currency of the source reports; nothing is converted.",
   };
 }
+
+export function buildSellerSummaryRows(imports, stockOverrides = [], productCosts = [], now = new Date()) {
+  const rows = [];
+  const monthly = new Map(calculateMonthlyTotals(imports).map((item) => [item.month, item]));
+  const monthlyOrders = new Map(calculateMonthlyOrders(imports).map((item) => [item.month, item.orders]));
+  const months = [...new Set([...monthly.keys(), ...monthlyOrders.keys()])].sort();
+
+  months.forEach((month) => {
+    const totals = monthly.get(month) || { revenue: 0, refunds: 0, returns: 0 };
+    const metrics = {
+      revenue: totals.revenue,
+      refunds: totals.refunds,
+      orders: monthlyOrders.get(month) || 0,
+      returns: totals.returns,
+    };
+    Object.entries(metrics).forEach(([metric, value]) => {
+      rows.push({ section: "monthly", item: month, metric, value: roundTo(value), note: "" });
+    });
+  });
+
+  const audit = calculatePaymentAudit(imports);
+  [
+    ["expected", audit.expectedTotal],
+    ["recorded", audit.actualTotal],
+    ["difference", audit.differenceTotal],
+    ["matched", audit.matchedCount],
+    ["flagged", audit.discrepancyCount],
+  ].forEach(([metric, value]) => {
+    rows.push({ section: "paymentAudit", item: "allActiveReports", metric, value: roundTo(value), note: "" });
+  });
+
+  const returns = calculateReturns(imports);
+  rows.push({ section: "returns", item: "allActiveReports", metric: "totalReturns", value: returns.totalReturns, note: "" });
+  rows.push({
+    section: "returns",
+    item: "allActiveReports",
+    metric: "returnRate",
+    value: returns.returnRate === null ? null : roundTo(returns.returnRate * 100, 1),
+    note: returns.returnRate === null ? "ordersRequired" : "",
+  });
+  returns.categoryCounts.forEach(({ name, value }) => {
+    rows.push({ section: "returnReasons", item: name, metric: "records", value, note: "" });
+  });
+
+  calculateProductCatalog(imports, stockOverrides, productCosts, now).forEach((product) => {
+    const profitability = product.profitability;
+    const note = profitability.costsAvailable ? "" : "productCostsRequired";
+    [
+      ["revenue", profitability.revenue],
+      ["netProfit", profitability.netProfit],
+      ["netMargin", profitability.netMargin === null ? null : roundTo(profitability.netMargin * 100, 1)],
+      ["stock", product.stock],
+    ].forEach(([metric, value]) => {
+      rows.push({ section: "products", item: product.name, metric, value: roundTo(value), note });
+    });
+  });
+
+  const latestDates = new Map();
+  imports.forEach((item) => {
+    item.rows.forEach((row) => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(row.date || "")) return;
+      const current = latestDates.get(item.reportType) || "";
+      if (row.date > current) latestDates.set(item.reportType, row.date);
+    });
+  });
+  reportTypes.forEach((reportType) => {
+    const latestDate = latestDates.get(reportType) || "";
+    rows.push({
+      section: "reportCoverage",
+      item: reportType,
+      metric: "latestDataDate",
+      value: latestDate,
+      note: latestDate ? "" : "dateUnavailable",
+    });
+  });
+  rows.push({
+    section: "reportCoverage",
+    item: "allActiveReports",
+    metric: "currencyNote",
+    value: "",
+    note: "sourceCurrencyNote",
+  });
+
+  return rows;
+}

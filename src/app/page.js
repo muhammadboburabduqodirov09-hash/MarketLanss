@@ -12,6 +12,7 @@ import {
   Banknote,
   Box,
   ChevronRight,
+  Download,
   FileClock,
   FileUp,
   Info,
@@ -40,9 +41,10 @@ import {
 import { useApp } from "@/components/app-context";
 import { CountUp, easeOut, rise, stagger } from "@/components/motion";
 import { Button, Card, EmptyState, ErrorMessage, formatDate, formatMoney } from "@/components/ui";
-import { buildWorkspaceSummary, calculateMonthlyOrders, calculateMonthlyTotals, calculatePaymentAudit, calculateProductCatalog, calculateReturns, calculateTimeSeries, monthOverMonth } from "@/lib/data";
+import { buildSellerSummaryRows, buildWorkspaceSummary, calculateMonthlyOrders, calculateMonthlyTotals, calculatePaymentAudit, calculateProductCatalog, calculateReturns, calculateTimeSeries, makeCsv, monthOverMonth } from "@/lib/data";
 import { applyChatEvent, chatHistory, readNdjson } from "@/lib/chat-stream";
 import { createDemoImports } from "@/lib/demo";
+import { getReportFreshness } from "@/lib/imports";
 import { formatUzbekDate, translateReport } from "@/lib/translations";
 
 // The intro plays once per page load; returning to the dashboard shows the numbers straight away.
@@ -87,6 +89,7 @@ export default function DashboardPage() {
   const returns = useMemo(() => calculateReturns(activeImports), [activeImports]);
   const monthlyOrders = useMemo(() => calculateMonthlyOrders(activeImports), [activeImports]);
   const workspace = useMemo(() => buildWorkspaceSummary(activeImports), [activeImports]);
+  const freshness = useMemo(() => getReportFreshness(activeImports), [activeImports]);
   const monthlyData = useMemo(() => calculateMonthlyTotals(activeImports), [activeImports]);
   const chartRange = useMemo(() => {
     if (dateRange === "custom") return { start: customStart, end: customEnd };
@@ -230,6 +233,28 @@ export default function DashboardPage() {
     }
   }
 
+  function exportSellerReport() {
+    const rows = buildSellerSummaryRows(activeImports, stockOverrides, productCosts, now).map((row) => {
+      const item = row.item === "allActiveReports"
+        ? t("allActiveReports")
+        : ["orders", "payments", "returns", "products", "feedback"].includes(row.item)
+          ? translateReport(t, row.item)
+          : t(`categories.${row.item}`) === `categories.${row.item}` ? row.item : t(`categories.${row.item}`);
+      return {
+        [t("reportSection")]: t(`reportSections.${row.section}`),
+        [t("reportItem")]: item,
+        [t("reportMetric")]: t(`reportMetrics.${row.metric}`),
+        [t("reportValue")]: row.value,
+        [t("reportNote")]: row.note ? t(row.note) : "",
+      };
+    });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([makeCsv(rows)], { type: "text/csv;charset=utf-8" }));
+    link.download = "seller-monthly-summary.csv";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
   function chartContent() {
     if (!timeSeries.length) return <EmptyState title={t("chartNoData")} description={t("chartImportHint")} action={<Link className="text-link" href="/import">{t("importFirst")}</Link>} />;
     const tooltip = <Tooltip cursor={{ stroke: "var(--text)", strokeOpacity: 0.5 }} content={<ChartTooltip formatValue={(entry) => ["revenue", "refunds"].includes(entry.dataKey) ? formatMoney(entry.value, language) : entry.value} />} />;
@@ -274,10 +299,19 @@ export default function DashboardPage() {
         <div><p className="page-date">{today}</p><h1>{t("welcomeBack")}</h1></div>
         <div className="page-actions">
           <Link href="/import" className="button button-secondary"><FileUp size={15} />{t("importData")}</Link>
+          <Button variant="secondary" onClick={exportSellerReport} disabled={!hasData}><Download size={15} />{t("exportSellerReport")}</Button>
           <Button variant="secondary" onClick={loadDemo} disabled={busy}><ArrowDownToLine size={15} />{busy ? t("loading") : t("loadDemo")}</Button>
         </div>
       </div>
       <ErrorMessage>{error}</ErrorMessage>
+      {hasData && freshness.behind.length > 0 && <div className="info-box" role="status">
+        <strong>{t("freshnessTitle")}</strong>
+        <p>{t("freshnessHint")} {t("freshnessLatestDate")}: <strong>{freshness.latestDate}</strong></p>
+        <ul>{freshness.behind.map((report) => <li key={report.reportType}>
+          {translateReport(t, report.reportType)} · {report.fileName} · {t("coverageThrough")} {report.latestDate}
+        </li>)}</ul>
+        <p>{t("freshnessCaveat")} <Link href="/import" className="text-link">{t("importUpdatedReports")}</Link></p>
+      </div>}
       {!hasData ? (
         <Card><EmptyState title={t("emptyTitle")} description={t("emptyText")} action={
           <div className="page-actions"><Link href="/import" className="button button-primary"><FileUp size={15} />{t("importFirst")}</Link><Button variant="secondary" onClick={loadDemo}><ArrowDownToLine size={15} />{t("loadDemo")}</Button></div>

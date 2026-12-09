@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
   calculateMonthlyOrders,
   calculateTimeSeries,
   buildWorkspaceSummary,
+  buildSellerSummaryRows,
   categorizeReturn,
   escapeCsv,
   inspectRows,
@@ -423,4 +424,29 @@ test("buildWorkspaceSummary is compact and leaves out customer details", () => {
     Object.entries(row).filter(([key, value]) => /^customer/i.test(key) && typeof value === "string" && value.length > 3).map(([, value]) => value));
   assert.ok(customerValues.length > 0, "demo data should contain customer fields to check against");
   for (const value of customerValues) assert.equal(json.includes(value), false, `summary leaks ${value}`);
+});
+
+test("builds a seller report with monthly sales, payment checks, returns, products, and coverage", () => {
+  const imports = [
+    { reportType: "orders", rows: [
+      { orderId: "A", product: "Lamp", sku: "L-1", date: "2026-03-02", amount: 40, quantity: 2 },
+      { orderId: "B", product: "Lamp", sku: "L-1", date: "2026-03-05", amount: 20, quantity: 1 },
+    ] },
+    { reportType: "payments", rows: [
+      { orderId: "A", date: "2026-03-03", amount: 40 },
+    ] },
+    { reportType: "returns", rows: [
+      { orderId: "A", date: "2026-03-08", quantity: 1, returnReason: "Damaged" },
+    ] },
+    { reportType: "products", rows: [
+      { product: "Lamp", sku: "L-1", stockQuantity: 8 },
+    ] },
+  ];
+  const report = buildSellerSummaryRows(imports, [], [], new Date("2026-03-10T00:00:00Z"));
+  assert.ok(report.some((row) => row.section === "monthly" && row.item === "2026-03" && row.metric === "revenue" && row.value === 60));
+  assert.ok(report.some((row) => row.section === "monthly" && row.item === "2026-03" && row.metric === "orders" && row.value === 2));
+  assert.ok(report.some((row) => row.section === "paymentAudit" && row.metric === "flagged" && row.value === 1));
+  assert.ok(report.some((row) => row.section === "returnReasons" && row.value === 1));
+  assert.ok(report.some((row) => row.section === "products" && row.item === "Lamp" && row.metric === "stock" && row.value === 8));
+  assert.ok(report.some((row) => row.section === "reportCoverage" && row.item === "orders" && row.value === "2026-03-05"));
 });

@@ -15,6 +15,16 @@ import {
   recognizeColumns,
   reportTypes,
 } from "@/lib/data";
+import {
+  applyImportMappingProfile,
+  createImportMappingProfile,
+  findOverlappingImports,
+  fingerprintRows,
+  getImportDateRange,
+  getReportFreshness,
+  readImportMappingProfile,
+  saveImportMappingProfile,
+} from "@/lib/imports";
 import { translateField, translateReport } from "@/lib/translations";
 
 const requiredField = { orders: "orderId", payments: "orderId", products: "product", feedback: "comment" };
@@ -44,6 +54,12 @@ export default function ImportPage() {
   const [busy, setBusy] = useState(false);
   const [problemRowsOnly, setProblemRowsOnly] = useState(false);
   const [previewPage, setPreviewPage] = useState(0);
+  const [mappingProfileApplied, setMappingProfileApplied] = useState(false);
+  const [mappingNotice, setMappingNotice] = useState("");
+  const [overlapChoice, setOverlapChoice] = useState("keep");
+  const [importWarnings, setImportWarnings] = useState([]);
+  const [archivedFiles, setArchivedFiles] = useState([]);
+  const [fingerprintUnavailable, setFingerprintUnavailable] = useState(false);
 
   const mappedRows = useMemo(() => parsed ? mapRows(parsed.rows, mappings) : [], [parsed, mappings]);
   const inspection = useMemo(() => parsed ? inspectRows(parsed.rows, mappedRows, reportType) : null, [parsed, mappedRows, reportType]);
@@ -56,6 +72,15 @@ export default function ImportPage() {
     : [];
   const pageSize = 20;
   const previewRows = previewIndexes.slice(previewPage * pageSize, (previewPage + 1) * pageSize);
+  const duplicateImports = parsed?.fileHash
+    ? imports.filter((item) => item.reportType === reportType && item.isActive !== false && item.fileHash === parsed.fileHash)
+    : [];
+  const overlappingImports = parsed
+    ? findOverlappingImports(imports, { reportType, fileName: file?.name, rows: mappedRows })
+    : [];
+  const affectedImports = [...new Map(
+    [...overlappingImports, ...duplicateImports].map((item) => [item.id, item]),
+  ).values()];
 
   async function analyze(event) {
     event.preventDefault();
@@ -65,12 +90,32 @@ export default function ImportPage() {
     setBusy(true);
     try {
       const result = await parseUpload(file);
+      let nextReportType = reportType;
       if (!manuallySelectedReportType.current && !inferReportTypeFromFileName(file.name)) {
         const inferredType = inferReportTypeFromHeaders(result.headers);
-        if (inferredType) setReportType(inferredType);
+        if (inferredType) nextReportType = inferredType;
       }
-      setParsed(result);
-      setMappings(Object.fromEntries(recognizeColumns(result.headers).map(({ header, field }) => [header, field])));
+      if (nextReportType !== reportType) setReportType(nextReportType);
+      const detectedMappings = Object.fromEntries(recognizeColumns(result.headers).map(({ header, field }) => [header, field]));
+      let profile = null;
+      try {
+        profile = readImportMappingProfile(nextReportType, result.headers);
+        setMappingNotice("");
+      } catch (profileError) {
+        console.error("Could not read saved import mapping profiles.", profileError);
+        setMappingNotice(t("mappingProfileReadError"));
+      }
+      const appliedProfile = applyImportMappingProfile(profile, nextReportType, result.headers, detectedMappings, Object.keys(fields));
+      setMappings(appliedProfile.mappings);
+      setMappingProfileApplied(appliedProfile.applied);
+      const fileHash = await fingerprintRows(result.rows);
+      setFingerprintUnavailable(fileHash === null);
+      setParsed({ ...result, fileHash });
+      setOverlapChoice(fileHash && imports.some((item) =>
+        item.reportType === nextReportType && item.isActive !== false && item.fileHash === fileHash,
+      ) ? "replace" : "keep");
+      setImportWarnings([]);
+      setArchivedFiles([]);
       setProblemRowsOnly(false);
       setPreviewPage(0);
     } catch (parseError) {
@@ -86,6 +131,11 @@ export default function ImportPage() {
     setReportType(value);
     setParsed(null);
     setSuccess("");
+    setMappingProfileApplied(false);
+    setMappingNotice("");
+    setImportWarnings([]);
+    setArchivedFiles([]);
+    setFingerprintUnavailable(false);
   }
 
   function selectFile(nextFile) {
@@ -94,6 +144,11 @@ export default function ImportPage() {
     setParsed(null);
     setError("");
     setSuccess("");
+    setMappingProfileApplied(false);
+    setMappingNotice("");
+    setImportWarnings([]);
+    setArchivedFiles([]);
+    setFingerprintUnavailable(false);
     const inferredType = nextFile ? inferReportTypeFromFileName(nextFile.name) : null;
     if (inferredType) setReportType(inferredType);
   }
@@ -124,12 +179,31 @@ export default function ImportPage() {
         fileName: file.name,
         reportType,
         importedAt: new Date().toISOString(),
+        ...(parsed.fileHash ? { fileHash: parsed.fileHash } : {}),
         rows: mapped,
         warnings,
         isDemo: false,
         sourceHeaders: parsed.headers,
       };
-      await save([...imports, item]);
+      const shouldReplace = overlapChoice === "replace";
+      const archived = shouldReplace ? affectedImports : [];
+      const archivedIds = new Set(archived.map((existing) => existing.id));
+      const nextImports = [
+        ...imports.map((existing) => archivedIds.has(existing.id) ? { ...existing, isActive: false } : existing),
+        item,
+      ];
+      await save(nextImports);
+      try {
+        const profile = createImportMappingProfile(reportType, parsed.headers, mappings);
+        saveImportMappingProfile(profile);
+        setMappingNotice(t("mappingProfileSaved"));
+      } catch (profileError) {
+        console.error("Could not save the import mapping profile.", profileError);
+        setMappingNotice(t("mappingProfileSaveFailed"));
+      }
+      const freshness = getReportFreshness(nextImports.filter((entry) => entry.isActive !== false));
+      setImportWarnings(freshness.behind);
+      setArchivedFiles(archived.map((entry) => entry.fileName));
       setSuccess(t("importDone"));
       setParsed(null);
       setFile(null);
@@ -146,6 +220,20 @@ export default function ImportPage() {
     <>
       <PageHeader title={t("importer")} description={t("importerSub")} />
       <ErrorMessage>{error}</ErrorMessage><SuccessMessage>{success}</SuccessMessage>
+      {archivedFiles.length > 0 && <div className="info-box" role="status">
+        <strong>{t("overlappingFilesArchived")}</strong>
+        <ul>{archivedFiles.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>
+        <p>{t("archivedReportsRecoverable")}</p>
+      </div>}
+      {importWarnings.length > 0 && <div className="info-box" role="status">
+        <strong>{t("freshnessTitle")}</strong>
+        <p>{t("freshnessAfterImport")} {t("freshnessLatestDate")}: <strong>{getReportFreshness(imports.filter((entry) => entry.isActive !== false)).latestDate}</strong></p>
+        <ul>{importWarnings.map((report) => <li key={report.reportType}>
+          {translateReport(t, report.reportType)}: {report.fileName} · {t("coverageThrough")} {report.latestDate}
+        </li>)}</ul>
+        <p>{t("freshnessCaveat")}</p>
+      </div>}
+      {mappingNotice && <div className="info-box" role="status">{mappingNotice}</div>}
       <Card className="section-card">
         <form onSubmit={analyze}>
           <div className="section-body">
@@ -179,6 +267,8 @@ export default function ImportPage() {
             <div className="section-heading"><h2>{t("mapping")}</h2><Badge tone="blue">{parsed.headers.length} columns</Badge></div>
             <div className="section-body">
               <p className="muted" style={{ fontSize: 11, marginTop: 0 }}>{t("mappingHelp")}</p>
+              {mappingProfileApplied && <div className="info-box">{t("mappingProfileApplied")}</div>}
+              {fingerprintUnavailable && <div className="info-box">{t("fingerprintUnavailable")}</div>}
               <div className="data-table-wrap"><table className="data-table mapping-table">
                 <thead><tr><th>{t("originalColumn")}</th><th>{t("detectedField")}</th><th>{t("dataType")}</th><th>{t("confidence")}</th></tr></thead>
                 <tbody>{parsed.headers.map((header) => {
@@ -203,6 +293,25 @@ export default function ImportPage() {
               <span>{t("missingValues")}: <strong>{inspection.missingValues}</strong></span>
               <span>{t("emptyColumns")}: <strong>{inspection.emptyColumns.length}</strong></span>
             </div>
+            {affectedImports.length > 0 && <div className="info-box" style={{ margin: 14 }}>
+              <strong>{duplicateImports.length ? t("exactDuplicateDetected") : t("overlapDetected")}</strong>
+              <p>{t("overlapHelp")}</p>
+              <ul>{affectedImports.map((item) => {
+                const range = getImportDateRange(item);
+                return <li key={item.id}>
+                  {item.fileName}{range ? ` · ${range.start} – ${range.end}` : ` · ${t("coverageUnavailable")}`}
+                  {duplicateImports.some((duplicate) => duplicate.id === item.id) && ` · ${t("identicalFile")}`}
+                </li>;
+              })}</ul>
+              <label className="field">{t("overlapChoice")}
+                <select value={overlapChoice} onChange={(event) => setOverlapChoice(event.target.value)}>
+                  <option value="keep">{t("keepOverlappingFiles")}</option>
+                  <option value="replace">{t("archiveOverlappingFiles")}</option>
+                </select>
+              </label>
+              {overlapChoice === "replace" && <p>{t("archiveOverlapNote")}</p>}
+              {duplicateImports.length > 0 && overlapChoice === "keep" && <p>{t("duplicateKeepWarning")}</p>}
+            </div>}
             {(inspection.invalidIndexes.length > 0 || inspection.duplicateIndexes.length > 0) && (
               <div className="info-box" style={{ margin: 14 }}>Problematic rows are not removed. They remain in the imported record set with warnings so you can inspect them later.</div>
             )}

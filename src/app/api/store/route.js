@@ -16,6 +16,7 @@ const schema = z.object({
     fileName: z.string().max(255),
     reportType: z.enum(["orders", "payments", "returns", "products", "feedback"]),
     importedAt: z.string().max(50),
+    fileHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     rows: z.array(z.record(z.string(), z.unknown())).max(100000),
     warnings: z.array(z.union([
       z.string().max(500),
