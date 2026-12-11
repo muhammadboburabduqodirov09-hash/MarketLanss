@@ -17,6 +17,7 @@ import assert from "node:assert/strict";
   calculateMonthlyOrders,
   calculateTimeSeries,
   buildWorkspaceSummary,
+  getMarketplaceNames,
   buildSellerSummaryRows,
   categorizeReturn,
   escapeCsv,
@@ -456,6 +457,23 @@ test("buildWorkspaceSummary is compact and leaves out customer details", () => {
     Object.entries(row).filter(([key, value]) => /^customer/i.test(key) && typeof value === "string" && value.length > 3).map(([, value]) => value));
   assert.ok(customerValues.length > 0, "demo data should contain customer fields to check against");
   for (const value of customerValues) assert.equal(json.includes(value), false, `summary leaks ${value}`);
+});
+
+test("buildWorkspaceSummary scopes selected marketplaces and exposes per-marketplace trends", () => {
+  const imports = [{
+    reportType: "orders",
+    rows: [
+      { date: "2026-01-05", amount: 100, orderId: "A", marketplace: "Market A" },
+      { date: "2026-01-08", amount: 40, orderId: "B", marketplace: "Market B" },
+      { date: "2026-01-09", amount: 20, orderId: "C" },
+    ],
+  }];
+  const summary = buildWorkspaceSummary(imports, ["Market A"]);
+  assert.deepEqual(getMarketplaceNames(imports), ["Market A", "Market B"]);
+  assert.deepEqual(summary.marketplaceScope.selected, ["Market A"]);
+  assert.equal(summary.marketplaceScope.unattributedRowsExcluded, 1);
+  assert.equal(summary.monthly[0].revenue, 100);
+  assert.deepEqual(summary.marketplaceBreakdown.map((item) => item.marketplace), ["Market A"]);
 });
 
 test("builds a seller report with monthly sales, payment checks, returns, products, and coverage", () => {

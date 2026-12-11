@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { readJsonBody } from "@/lib/gemini";
+import { readJsonBody } from "@/lib/http";
 import { loadStore, saveStore } from "@/lib/store";
 import { formatTelegramConnectedMessage, resolveTelegramChatId, sendTelegramMessage } from "@/lib/telegram";
 

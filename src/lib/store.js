@@ -11,12 +11,12 @@ export async function loadStore() {
   const sql = await getStoreSql();
   if (sql) {
     const [row] = await sql`select data from app_store where id = 'main'`;
-    return row?.data ?? { imports: [], stockOverrides: [], productCosts: [], productPricing: [], language: "en" };
+    return row?.data ?? { imports: [], stockOverrides: [], productCosts: [], productPricing: [], selectedMarketplaces: [], language: "en" };
   }
   try {
     return JSON.parse(await readFile(file, "utf8"));
   } catch (error) {
-    if (error.code === "ENOENT") return { imports: [], stockOverrides: [], productCosts: [], productPricing: [], language: "en" };
+    if (error.code === "ENOENT") return { imports: [], stockOverrides: [], productCosts: [], productPricing: [], selectedMarketplaces: [], language: "en" };
     throw error;
   }
 }

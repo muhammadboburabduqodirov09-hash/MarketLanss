@@ -251,6 +251,9 @@ code { font-size: .92em; }
 .settings-list div { padding: 14px 16px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .settings-list div:nth-child(odd) { color: var(--muted); }
 .settings-list div:nth-child(even) { color: var(--text); }
+.marketplace-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin: 14px 0; }
+.marketplace-option { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--text-2); font-size: 13px; overflow-wrap: anywhere; }
+.marketplace-option input { accent-color: var(--accent); }
 .history-tabs { display: flex; gap: 6px; padding: 14px 16px 0; border-bottom: 1px solid var(--line); }
 .history-tabs button { display: inline-flex; align-items: center; gap: 8px; padding: 10px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
 .history-tabs button span { min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--neutral-soft); color: var(--text-2); font-size: 11px; text-align: center; }

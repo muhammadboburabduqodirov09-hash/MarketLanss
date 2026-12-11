@@ -67,7 +67,7 @@ function ChartTooltip({ active, payload, label, formatValue }) {
 export default function DashboardPage() {
   const [intro] = useState(() => !introPlayed);
   useEffect(() => { introPlayed = true; }, []);
-  const { imports, activeImports, stockOverrides, productCosts, t, language, save, notify } = useApp();
+  const { imports, activeImports, stockOverrides, productCosts, selectedMarketplaces, t, language, save, notify } = useApp();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [timeGrouping, setTimeGrouping] = useState("monthly");
@@ -75,6 +75,7 @@ export default function DashboardPage() {
   const [customStart, setCustomStart] = useState("");
   const [customEnd, setCustomEnd] = useState("");
   const [aiStatus, setAiStatus] = useState("checking");
+  const [aiModel, setAiModel] = useState("");
   const [chat, setChat] = useState([]);
   const [chatInput, setChatInput] = useState("");
   const chatAbort = useRef(null);
@@ -88,7 +89,7 @@ export default function DashboardPage() {
   const audit = useMemo(() => calculatePaymentAudit(activeImports), [activeImports]);
   const returns = useMemo(() => calculateReturns(activeImports), [activeImports]);
   const monthlyOrders = useMemo(() => calculateMonthlyOrders(activeImports), [activeImports]);
-  const workspace = useMemo(() => buildWorkspaceSummary(activeImports), [activeImports]);
+  const workspace = useMemo(() => buildWorkspaceSummary(activeImports, selectedMarketplaces), [activeImports, selectedMarketplaces]);
   const freshness = useMemo(() => getReportFreshness(activeImports), [activeImports]);
   const monthlyData = useMemo(() => calculateMonthlyTotals(activeImports), [activeImports]);
   const chartRange = useMemo(() => {
@@ -137,7 +138,11 @@ export default function DashboardPage() {
         if (!response.ok) throw new Error("Could not check AI configuration.");
         return response.json();
       })
-      .then((data) => { if (active) setAiStatus(data.configured ? "ready" : "missing"); })
+      .then((data) => {
+        if (!active) return;
+        setAiStatus(data.configured ? "ready" : "missing");
+        setAiModel(data.model || "openai/gpt-4o-mini");
+      })
       .catch(() => { if (active) setAiStatus("unavailable"); });
     return () => { active = false; };
   }, []);
@@ -456,7 +461,7 @@ export default function DashboardPage() {
                   <span className={`ai-orb ${chatBusy ? "ai-orb-busy" : ""}`} aria-hidden="true" />
                   <div>
                     <h2 id="ai-panel-title">{t("aiInventoryTitle")}</h2>
-                    <p><span className={`ai-status-dot ${aiReady ? "ai-status-ready" : ""}`} />{aiStatus === "checking" ? t("loading") : aiReady ? "Gemini 3.8 Flash" : t("aiNotConfigured")}</p>
+                    <p><span className={`ai-status-dot ${aiReady ? "ai-status-ready" : ""}`} />{aiStatus === "checking" ? t("loading") : aiReady ? aiModel : t("aiNotConfigured")}</p>
                   </div>
                   {chat.length > 0 && <button type="button" className="icon-button ai-head-action" onClick={resetChat} aria-label={t("newChat")} title={t("newChat")}><MessageSquarePlus size={15} aria-hidden="true" /></button>}
                 </div>

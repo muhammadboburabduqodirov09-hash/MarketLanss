@@ -874,13 +874,64 @@ const roundTo = (value, places = 2) => (Number.isFinite(value) ? Math.round(valu
 
 // What the AI assistant may see: aggregates, product names and SKUs only. Customer names, contacts,
 // IDs and free-text feedback never leave the browser.
-export function buildWorkspaceSummary(imports) {
-  const orders = new Map(calculateMonthlyOrders(imports).map((item) => [item.month, item.orders]));
-  const audit = calculatePaymentAudit(imports);
-  const returns = calculateReturns(imports);
+export function getMarketplaceNames(imports) {
+  return [...new Set(imports.flatMap((item) => item.rows.map((row) => String(row.marketplace ?? "").trim()).filter(Boolean)))].sort((a, b) => a.localeCompare(b));
+}
+
+function marketplaceWorkspaceSummary(imports, marketplace) {
+  const scopedImports = imports.map((item) => ({
+    ...item,
+    rows: item.rows.filter((row) => String(row.marketplace ?? "").trim() === marketplace),
+  })).filter((item) => item.rows.length);
+  const orders = new Map(calculateMonthlyOrders(scopedImports).map((item) => [item.month, item.orders]));
+  const audit = calculatePaymentAudit(scopedImports);
+  const returns = calculateReturns(scopedImports);
   return {
-    reportRows: imports.reduce((counts, item) => ({ ...counts, [item.reportType]: (counts[item.reportType] ?? 0) + item.rows.length }), {}),
-    monthly: calculateMonthlyTotals(imports).slice(-18).map((item) => ({
+    marketplace,
+    monthly: calculateMonthlyTotals(scopedImports).slice(-12).map((item) => ({
+      month: item.month,
+      revenue: roundTo(item.revenue),
+      refunds: roundTo(item.refunds),
+      returns: item.returns,
+      orders: orders.get(item.month) ?? 0,
+    })),
+    payments: {
+      ordersChecked: audit.orderCount,
+      discrepancyCount: audit.discrepancyCount,
+      netDifference: roundTo(audit.differenceTotal),
+    },
+    returns: {
+      totalReturns: returns.totalReturns,
+      returnRatePercent: returns.returnRate === null ? null : roundTo(returns.returnRate * 100, 1),
+      mostReturnedProducts: returns.productCounts.slice(0, 5),
+    },
+  };
+}
+
+export function buildWorkspaceSummary(imports, selectedMarketplaces = []) {
+  const availableMarketplaces = getMarketplaceNames(imports);
+  const selected = [...new Set(selectedMarketplaces.map((marketplace) => String(marketplace).trim()).filter((marketplace) => availableMarketplaces.includes(marketplace)))];
+  const scopedImports = selected.length
+    ? imports.map((item) => ({
+      ...item,
+      rows: item.rows.filter((row) => selected.includes(String(row.marketplace ?? "").trim())),
+    })).filter((item) => item.rows.length)
+    : imports;
+  const orders = new Map(calculateMonthlyOrders(scopedImports).map((item) => [item.month, item.orders]));
+  const audit = calculatePaymentAudit(scopedImports);
+  const returns = calculateReturns(scopedImports);
+  return {
+    marketplaceScope: {
+      selected: selected.length ? selected : availableMarketplaces,
+      available: availableMarketplaces,
+      unattributedRowsExcluded: selected.length
+        ? imports.reduce((count, item) => count + item.rows.filter((row) => !String(row.marketplace ?? "").trim()).length, 0)
+        : 0,
+    },
+    marketplaceBreakdown: (selected.length ? selected : availableMarketplaces).slice(0, 8)
+      .map((marketplace) => marketplaceWorkspaceSummary(imports, marketplace)),
+    reportRows: scopedImports.reduce((counts, item) => ({ ...counts, [item.reportType]: (counts[item.reportType] ?? 0) + item.rows.length }), {}),
+    monthly: calculateMonthlyTotals(scopedImports).slice(-18).map((item) => ({
       month: item.month,
       revenue: roundTo(item.revenue),
       refunds: roundTo(item.refunds),
@@ -903,7 +954,7 @@ export function buildWorkspaceSummary(imports) {
       reasons: [...returns.categoryCounts].sort((first, second) => second.value - first.value).slice(0, 8),
       mostReturnedProducts: returns.productCounts.slice(0, 10),
     },
-    inventory: calculateInventoryInsights(imports).slice(0, 25).map((item) => ({
+    inventory: calculateInventoryInsights(scopedImports).slice(0, 25).map((item) => ({
       name: item.name,
       sku: item.sku,
       stock: item.stock,

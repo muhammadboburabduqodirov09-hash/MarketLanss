@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { calculateInventoryInsights } from "@/lib/data";
-import { readJsonBody } from "@/lib/gemini";
+import { readJsonBody } from "@/lib/http";
 import { getActiveImports } from "@/lib/imports";
 import { getPriceGuardSnapshot } from "@/lib/pricing";
 import { loadStore, saveStore } from "@/lib/store";
@@ -48,6 +48,7 @@ const schema = z.object({
     commissionRate: z.number().min(0).max(0.99),
     logisticsCost: z.number().nonnegative().max(100000000),
   })).max(100000).default([]),
+  selectedMarketplaces: z.array(z.string().trim().min(1).max(100)).max(30).default([]),
   language: z.enum(["en", "ru", "uz"]).default("en"),
 });
 

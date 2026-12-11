@@ -4,11 +4,11 @@ import { useRef, useState } from "react";
 import { BellRing, FileSpreadsheet, FileUp, LoaderCircle } from "lucide-react";
 import { useApp } from "@/components/app-context";
 import { Button, Card, ErrorMessage, PageHeader, SuccessMessage } from "@/components/ui";
-import { createInventoryImport, parseUpload } from "@/lib/data";
+import { createInventoryImport, getMarketplaceNames, parseUpload } from "@/lib/data";
 
 export default function SettingsPage() {
   const {
-    imports, stockOverrides, language, t, save, notify, telegramConfigured,
+    imports, stockOverrides, productCosts, productPricing, selectedMarketplaces, language, t, save, notify, telegramConfigured,
     telegramEnvironmentTokenConfigured, setTelegramConfigured,
   } = useApp();
   const inventoryFileInput = useRef(null);
@@ -16,11 +16,35 @@ export default function SettingsPage() {
   const [inventoryBusy, setInventoryBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [marketplaceDraft, setMarketplaceDraft] = useState(null);
+  const [marketplaceBusy, setMarketplaceBusy] = useState(false);
+  const [marketplaceError, setMarketplaceError] = useState("");
+  const [marketplaceSuccess, setMarketplaceSuccess] = useState("");
   const [botToken, setBotToken] = useState("");
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramError, setTelegramError] = useState("");
   const [telegramSuccess, setTelegramSuccess] = useState("");
   const activeInventory = imports.filter((item) => item.reportType === "products" && item.isActive !== false).at(-1);
+  const marketplaceOptions = getMarketplaceNames(imports.filter((item) => item.isActive !== false)).slice(0, 30);
+
+  const draftMarketplaces = marketplaceDraft ?? selectedMarketplaces;
+
+  async function saveMarketplaceSettings(event) {
+    event.preventDefault();
+    setMarketplaceBusy(true);
+    setMarketplaceError("");
+    setMarketplaceSuccess("");
+    try {
+      await save(imports, language, stockOverrides, productCosts, productPricing, draftMarketplaces);
+      setMarketplaceDraft(null);
+      setMarketplaceSuccess(t("aiMarketplaceSaved"));
+      notify(t("aiMarketplaceSaved"));
+    } catch (saveError) {
+      setMarketplaceError(saveError.message);
+    } finally {
+      setMarketplaceBusy(false);
+    }
+  }
 
   async function deleteData() {
     if (!window.confirm(t("deleteAllConfirm"))) return;
@@ -142,6 +166,40 @@ export default function SettingsPage() {
               <Button type="submit" disabled={telegramBusy || (!telegramEnvironmentTokenConfigured && !botToken.trim())}>
                 {telegramBusy ? <LoaderCircle className="spin" size={15} /> : <BellRing size={15} />}
                 {telegramBusy ? t("catalog.saving") : t("telegramConnect")}
+              </Button>
+            </div>
+          </form>
+        </Card>
+        <Card className="section-card">
+          <div className="section-heading"><h2>{t("aiMarketplaceTitle")}</h2></div>
+          <form onSubmit={saveMarketplaceSettings}>
+            <div className="section-body">
+              <p className="muted settings-help">{t("aiMarketplaceHelp")}</p>
+              {marketplaceOptions.length ? (
+                <div className="marketplace-options">
+                  {marketplaceOptions.map((marketplace) => (
+                    <label className="marketplace-option" key={marketplace}>
+                      <input
+                        type="checkbox"
+                        checked={draftMarketplaces.includes(marketplace)}
+                        onChange={(event) => {
+                          const current = marketplaceDraft ?? selectedMarketplaces;
+                          setMarketplaceDraft(event.target.checked
+                            ? [...current, marketplace]
+                            : current.filter((value) => value !== marketplace));
+                        }}
+                      />
+                      <span>{marketplace}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : <p className="muted settings-help">{t("aiMarketplaceNoOptions")}</p>}
+              <p className="muted settings-help">{t("aiMarketplaceAll")}</p>
+              <ErrorMessage>{marketplaceError}</ErrorMessage>
+              <SuccessMessage>{marketplaceSuccess}</SuccessMessage>
+              <Button type="submit" disabled={marketplaceBusy}>
+                {marketplaceBusy ? <LoaderCircle className="spin" size={15} /> : null}
+                {marketplaceBusy ? t("catalog.saving") : t("aiMarketplaceSave")}
               </Button>
             </div>
           </form>

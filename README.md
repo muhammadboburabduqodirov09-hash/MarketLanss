@@ -1,6 +1,6 @@
 # Marketplace Intelligence
 
-A JavaScript, Next.js App Router, and Tailwind CSS local-first app for importing marketplace CSV/XLS/XLSX reports, auditing settlements, and investigating returns. Data processing is deterministic; the app does not connect to marketplace APIs. An optional Gemini AI assistant (Google Gemini API, free tier) answers questions about the imported data and writes stock advice when configured. Excel parsing uses a maintained SheetJS-compatible release because the npm `xlsx` package version is affected by published security advisories.
+A JavaScript, Next.js App Router, and Tailwind CSS local-first app for importing marketplace CSV/XLS/XLSX reports, auditing settlements, and investigating returns. Data processing is deterministic; the app does not connect to marketplace APIs. An optional OpenRouter AI assistant answers questions about the imported data, compares selected marketplaces, and writes stock advice when configured. Excel parsing uses a maintained SheetJS-compatible release because the npm `xlsx` package version is affected by published security advisories.
 
 ## Run locally
 
@@ -55,12 +55,9 @@ Payments are matched by order ID. Expected values use order totals (or quantity 
 
 Stock reorder warnings use explainable rules over dated order quantities and imported stock levels. Treat them as directional estimates, not purchase orders.
 
-The optional AI panel has two parts, both running on Google `gemini-3.8-flash` through the official `@google/genai` SDK (Interactions API, `store: false`). If the main model is out of free quota (HTTP 429), missing (404) or down (5xx), the request is retried on the backup `gemini-3.5-flash-lite`, and the main model is skipped for the next minute. Chat falls back only while no text has been shown, so one answer never mixes two models. Key and request errors are not retried. Both models are listed in `GEMINI_MODELS` in `src/lib/gemini.js`:
+The optional AI assistant uses OpenRouter's chat-completions API. Set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL=openai/gpt-4o-mini` in the ignored `.env.local` file (or your hosting environment variables), then restart or redeploy. Chat is streamed and limited to 700 output tokens to keep answers economical while still giving evidence and practical next steps. Stock analysis returns JSON validated with Zod.
 
-- **Chat** (`/api/chat`, streamed): ask about sales, returns, payments or stock. Gemini receives an aggregate workspace summary built by `buildWorkspaceSummary` in `src/lib/data.js` (monthly totals, payment check results, return reason counts, product names, SKUs and stock levels) plus the conversation. Customer names, contacts, IDs and feedback text are never sent.
-- **Stock analysis** (`/api/analytics`): product, stock and dated unit-sales data, returned as schema-constrained JSON and re-validated with Zod. Seasonality is considered only when the history or the seller-provided market context supports it.
-
-The model runs on the Gemini API free tier: no card is needed, but Google applies per-project request limits (see AI Studio) and may use free-tier prompts to improve its products. Treat answers as hypotheses, not forecasts or purchase orders. Create a free key at aistudio.google.com, put it in the ignored `.env.local` as `GEMINI_API_KEY=...` (and in the Vercel project environment variables when deployed), then restart or redeploy the app.
+On the **Settings** page, select the marketplaces found in active imported reports. The assistant scopes its summaries and comparisons to those selections; leaving all unchecked analyzes all imported data. Rows without marketplace attribution are excluded when a specific selection is applied, and this is indicated in the context sent to the assistant. Chat can answer questions, offer advice, describe trends visible in imported history, and suggest possible future opportunities as hypotheses. It has no live web, competitor, or current market-trend feed, so it must not present guesses as live trends. Customer names, contacts, IDs and feedback text are not sent. Treat recommendations as suggestions, not forecasts or purchase orders.
 
 Use the language selector to choose English, Russian, or Uzbek for application labels and analysis. Imported source values are not translated or modified.
 

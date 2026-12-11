@@ -11,6 +11,7 @@ export function AppProvider({ children }) {
   const [stockOverrides, setStockOverrides] = useState([]);
   const [productCosts, setProductCosts] = useState([]);
   const [productPricing, setProductPricing] = useState([]);
+  const [selectedMarketplaces, setSelectedMarketplaces] = useState([]);
   const [telegramConfigured, setTelegramConfigured] = useState(false);
   const [telegramEnvironmentTokenConfigured, setTelegramEnvironmentTokenConfigured] = useState(false);
   const [language, setLanguageState] = useState("en");
@@ -39,6 +40,7 @@ export function AppProvider({ children }) {
         setStockOverrides(Array.isArray(data.stockOverrides) ? data.stockOverrides : []);
         setProductCosts(Array.isArray(data.productCosts) ? data.productCosts : []);
         setProductPricing(Array.isArray(data.productPricing) ? data.productPricing : []);
+        setSelectedMarketplaces(Array.isArray(data.selectedMarketplaces) ? data.selectedMarketplaces : []);
         setTelegramConfigured(data.telegramConfigured === true);
         setTelegramEnvironmentTokenConfigured(data.telegramEnvironmentTokenConfigured === true);
         setLanguageState(["en", "ru", "uz"].includes(data.language) ? data.language : "en");
@@ -52,8 +54,8 @@ export function AppProvider({ children }) {
     return () => { active = false; };
   }, []);
 
-  const save = useCallback(async (nextImports, nextLanguage = language, nextStockOverrides = stockOverrides, nextProductCosts = productCosts, nextProductPricing = productPricing) => {
-    const body = JSON.stringify({ imports: nextImports, stockOverrides: nextStockOverrides, productCosts: nextProductCosts, productPricing: nextProductPricing, language: nextLanguage });
+  const save = useCallback(async (nextImports, nextLanguage = language, nextStockOverrides = stockOverrides, nextProductCosts = productCosts, nextProductPricing = productPricing, nextSelectedMarketplaces = selectedMarketplaces) => {
+    const body = JSON.stringify({ imports: nextImports, stockOverrides: nextStockOverrides, productCosts: nextProductCosts, productPricing: nextProductPricing, selectedMarketplaces: nextSelectedMarketplaces, language: nextLanguage });
     // shortcut: the whole workspace goes in one request, so it must stay under Vercel's 4.5 MB body limit
     // (the database takes far more); save each import separately when sellers need bigger data.
     if (new Blob([body]).size > 4_000_000) throw new Error(translate(nextLanguage, "saveTooLarge"));
@@ -67,9 +69,10 @@ export function AppProvider({ children }) {
     setStockOverrides(nextStockOverrides);
     setProductCosts(nextProductCosts);
     setProductPricing(nextProductPricing);
+    setSelectedMarketplaces(nextSelectedMarketplaces);
     setLanguageState(nextLanguage);
     setError("");
-  }, [language, stockOverrides, productCosts, productPricing, showToast]);
+  }, [language, stockOverrides, productCosts, productPricing, selectedMarketplaces, showToast]);
 
   const setLanguage = useCallback(async (nextLanguage) => {
     try {
@@ -81,7 +84,7 @@ export function AppProvider({ children }) {
 
   const activeImports = useMemo(() => getActiveImports(imports), [imports]);
   const value = useMemo(() => ({
-    imports, activeImports,
+    imports, activeImports, selectedMarketplaces,
     stockOverrides, productCosts, productPricing, telegramConfigured, setTelegramConfigured,
     telegramEnvironmentTokenConfigured, language, ready, error, toast,
     t: (key) => translate(language, key),
@@ -89,7 +92,7 @@ export function AppProvider({ children }) {
     setLanguage,
     clearToast: () => setToast(""),
     notify: showToast,
-  }), [imports, activeImports, stockOverrides, productCosts, productPricing, telegramConfigured, telegramEnvironmentTokenConfigured, language, ready, error, toast, save, setLanguage, showToast]);
+  }), [imports, activeImports, stockOverrides, productCosts, productPricing, selectedMarketplaces, telegramConfigured, telegramEnvironmentTokenConfigured, language, ready, error, toast, save, setLanguage, showToast]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
