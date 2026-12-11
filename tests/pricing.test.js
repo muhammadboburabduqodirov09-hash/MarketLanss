@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { calculateMinimumListingPrice, getPriceGuardSnapshot } from "../src/lib/pricing.js";
-import { getTelegramConfig, resolveTelegramChatId } from "../src/lib/telegram.js";
+import {
+  formatTelegramConnectedMessage,
+  formatTelegramLowStockAlert,
+  formatTelegramPriceAlert,
+  getTelegramConfig,
+  resolveTelegramChatId,
+} from "../src/lib/telegram.js";
 
 test("solves listing price for target margin, commission, returns, logistics, and discount", () => {
   const price = calculateMinimumListingPrice({
@@ -62,4 +68,30 @@ test("Telegram environment token auto-discovers the latest private chat that sta
     if (savedChatId === undefined) delete process.env.TELEGRAM_CHAT_ID;
     else process.env.TELEGRAM_CHAT_ID = savedChatId;
   }
+});
+
+test("Telegram messages use the selected language for connection, price, and stock alerts", () => {
+  const product = {
+    name: "Lamp",
+    sku: "L-1",
+    key: "l-1",
+    stock: 3,
+    forecastMonthlyDemand: 10.5,
+    trendMultiplier: 1.25,
+    seasonalMultiplier: 1.4,
+    hasSeasonalHistory: true,
+    targetStock: 13,
+    recommendedReorder: 10,
+    breakEvenPrice: 55,
+  };
+  const sale = { price: 40, date: "2026-02-01", dateSource: "report" };
+
+  assert.match(formatTelegramConnectedMessage("ru"), /Уведомления/);
+  assert.match(formatTelegramPriceAlert("ru", product, sale), /Автоакция/);
+  const russianStockAlert = formatTelegramLowStockAlert("ru", product);
+  assert.match(russianStockAlert, /Мало товара/);
+  assert.match(russianStockAlert, /заказать 10 шт/);
+  const uzbekStockAlert = formatTelegramLowStockAlert("uz", product);
+  assert.match(uzbekStockAlert, /Kam zaxira/);
+  assert.match(uzbekStockAlert, /10 dona/);
 });

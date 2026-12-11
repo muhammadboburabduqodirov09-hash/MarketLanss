@@ -495,7 +495,7 @@ export function calculateReturns(imports) {
   };
 }
 
-export function calculateInventoryInsights(imports) {
+export function calculateInventoryInsights(imports, now = new Date(), stockOverrides = []) {
   const products = new Map();
   const productKey = (row) => String(row.sku || row.product || "").trim().toLowerCase();
   const getProduct = (row) => {
@@ -526,7 +526,9 @@ export function calculateInventoryInsights(imports) {
     product.monthlySales.set(month, (product.monthlySales.get(month) ?? 0) + units);
   });
 
+  const overrides = new Map(stockOverrides.map((item) => [item.key, item.stockQuantity]));
   return [...products.values()].map((product) => {
+    if (overrides.has(product.key)) product.stock = overrides.get(product.key);
     const months = [...product.monthlySales].sort(([first], [second]) => first.localeCompare(second));
     const latest = months.at(-1);
     const previous = months.at(-2);
@@ -537,16 +539,43 @@ export function calculateInventoryInsights(imports) {
     const averageMonthlyDemand = latestThreeMonths.length
       ? latestThreeMonths.reduce((total, [, units]) => total + units, 0) / latestThreeMonths.length
       : null;
+    const previousThreeMonths = months.slice(-6, -3);
+    const previousAverage = previousThreeMonths.length
+      ? previousThreeMonths.reduce((total, [, units]) => total + units, 0) / previousThreeMonths.length
+      : null;
+    const trendMultiplier = latestThreeMonths.length === 3 && previousThreeMonths.length === 3
+      && averageMonthlyDemand > 0 && previousAverage > 0
+      ? Math.min(1.5, Math.max(0.75, averageMonthlyDemand / previousAverage))
+      : 1;
+    const allTimeMonthlyAverage = months.length
+      ? months.reduce((total, [, units]) => total + units, 0) / months.length
+      : null;
+    const targetMonth = String(now.getUTCMonth() + 1).padStart(2, "0");
+    const seasonalMonths = months.filter(([month]) => month.slice(5, 7) === targetMonth);
+    const hasSeasonalHistory = months.length >= 12 && seasonalMonths.length >= 2 && allTimeMonthlyAverage > 0;
+    const seasonalMultiplier = hasSeasonalHistory
+      ? Math.min(2, Math.max(0.5,
+        seasonalMonths.reduce((total, [, units]) => total + units, 0) / seasonalMonths.length / allTimeMonthlyAverage))
+      : 1;
+    const forecastMonthlyDemand = averageMonthlyDemand === null
+      ? null
+      : averageMonthlyDemand * trendMultiplier * seasonalMultiplier;
+    const targetStock = forecastMonthlyDemand === null
+      ? null
+      : Math.ceil(forecastMonthlyDemand * 37 / 30);
+    const recommendedReorder = product.stock === null || targetStock === null
+      ? null
+      : Math.max(0, targetStock - product.stock);
     let recommendation = "No dated order history is available for this product.";
     let tone = "neutral";
-    if (product.stock !== null && averageMonthlyDemand !== null && averageMonthlyDemand > 0 && product.stock <= averageMonthlyDemand) {
-      recommendation = `Current stock (${product.stock}) is at or below recent monthly demand (${averageMonthlyDemand.toFixed(1)} units). Consider restocking.`;
+    if (recommendedReorder > 0) {
+      recommendation = `Current stock (${product.stock}) is below the 37-day demand target (${targetStock} units). Consider restocking ${recommendedReorder} units.`;
       tone = "warning";
     } else if (change !== null && change >= 0.25 && latest[1] >= 2) {
       recommendation = `Sales increased ${Math.round(change * 100)}% in the latest recorded month. Review stock before the next period.`;
       tone = "success";
-    } else if (product.stock !== null && averageMonthlyDemand !== null) {
-      recommendation = `Current stock (${product.stock}) is above recent monthly demand (${averageMonthlyDemand.toFixed(1)} units).`;
+    } else if (product.stock !== null && targetStock !== null) {
+      recommendation = `Current stock (${product.stock}) meets the 37-day demand target (${targetStock} units).`;
     } else if (months.length) {
       recommendation = "Demand history is available; import current inventory to estimate replenishment needs.";
     }
@@ -555,6 +584,12 @@ export function calculateInventoryInsights(imports) {
       latestMonth: latest?.[0] || "",
       latestUnits: latest?.[1] ?? null,
       averageMonthlyDemand,
+      forecastMonthlyDemand,
+      trendMultiplier,
+      seasonalMultiplier,
+      hasSeasonalHistory,
+      targetStock,
+      recommendedReorder,
       monthlySalesHistory: months.slice(-24).map(([month, units]) => ({ month, units })),
       change,
       recommendation,

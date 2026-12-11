@@ -1,9 +1,18 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { calculateInventoryInsights } from "@/lib/data";
 import { readJsonBody } from "@/lib/gemini";
+import { getActiveImports } from "@/lib/imports";
 import { getPriceGuardSnapshot } from "@/lib/pricing";
 import { loadStore, saveStore } from "@/lib/store";
-import { getTelegramConfig, resolveTelegramChatId, sendTelegramMessage } from "@/lib/telegram";
+import {
+  formatTelegramConnectedMessage,
+  formatTelegramLowStockAlert,
+  formatTelegramPriceAlert,
+  getTelegramConfig,
+  resolveTelegramChatId,
+  sendTelegramMessage,
+} from "@/lib/telegram";
 
 export const runtime = "nodejs";
 const schema = z.object({
@@ -81,7 +90,7 @@ export async function PUT(request) {
           next.telegramConfig = { ...(next.telegramConfig || {}), chatId };
           if (config.environmentTokenConfigured) delete next.telegramConfig.botToken;
           telegramConfigChanged = true;
-          await sendTelegramMessage(config, "MarketLanss Auto-Promo price guard is connected.");
+          await sendTelegramMessage(config, formatTelegramConnectedMessage(next.language));
         }
       } catch (telegramError) {
         telegramWarning = `Telegram setup failed: ${telegramError.message}`;
@@ -109,16 +118,49 @@ export async function PUT(request) {
         }
         if (alertState[key]) continue;
         try {
-          const saleTiming = sale.dateSource === "report" ? `reported for ${sale.date}` : `observed in data imported on ${sale.date}`;
-          await sendTelegramMessage(config, `Auto-Promo alert: ${current.name} (${key}) sold for ${sale.price.toFixed(2)}, ${saleTiming}, below its break-even price of ${current.breakEvenPrice.toFixed(2)}.`);
+          await sendTelegramMessage(config, formatTelegramPriceAlert(next.language, current, sale));
           alertState[key] = true;
           stateChanged = true;
         } catch (telegramError) {
           telegramWarning = `Data saved, but Telegram price alert failed: ${telegramError.message}`;
         }
       }
+      const currentInventory = calculateInventoryInsights(
+        getActiveImports(next.imports),
+        new Date(),
+        next.stockOverrides,
+      );
+      const lowStockState = { ...config.alertedLowStock };
+      const currentInventoryKeys = new Set(currentInventory.map((product) => product.key));
+      for (const key of Object.keys(lowStockState)) {
+        if (!currentInventoryKeys.has(key)) {
+          delete lowStockState[key];
+          stateChanged = true;
+        }
+      }
+      for (const product of currentInventory) {
+        if (!(product.recommendedReorder > 0)) {
+          if (lowStockState[product.key]) {
+            delete lowStockState[product.key];
+            stateChanged = true;
+          }
+          continue;
+        }
+        if (lowStockState[product.key]) continue;
+        try {
+          await sendTelegramMessage(config, formatTelegramLowStockAlert(next.language, product));
+          lowStockState[product.key] = true;
+          stateChanged = true;
+        } catch (telegramError) {
+          telegramWarning = `Data saved, but Telegram low-stock alert failed: ${telegramError.message}`;
+        }
+      }
       if (stateChanged || telegramConfigChanged) {
-        next.telegramConfig = { ...(next.telegramConfig || {}), alertedProducts: alertState };
+        next.telegramConfig = {
+          ...(next.telegramConfig || {}),
+          alertedProducts: alertState,
+          alertedLowStock: lowStockState,
+        };
         if (config.environmentTokenConfigured) delete next.telegramConfig.botToken;
         await saveStore(next);
       }

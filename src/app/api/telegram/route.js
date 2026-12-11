@@ -2,13 +2,13 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readJsonBody } from "@/lib/gemini";
 import { loadStore, saveStore } from "@/lib/store";
-import { resolveTelegramChatId, sendTelegramMessage } from "@/lib/telegram";
+import { formatTelegramConnectedMessage, resolveTelegramChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const runtime = "nodejs";
 
 const setupSchema = z.object({
   botToken: z.string().trim().min(20).max(256),
-  chatId: z.string().trim().min(1).max(100),
+  chatId: z.string().trim().min(1).max(100).optional(),
 });
 
 export async function POST(request) {
@@ -28,11 +28,15 @@ export async function POST(request) {
       config = { botToken: environmentToken, chatId };
     } else {
       const parsed = setupSchema.safeParse(body.data);
-      if (!parsed.success) return NextResponse.json({ error: "Enter a valid Telegram bot token and chat ID." }, { status: 400 });
-      config = parsed.data;
+      if (!parsed.success) return NextResponse.json({ error: "Enter a valid Telegram bot token." }, { status: 400 });
+      const chatId = parsed.data.chatId || await resolveTelegramChatId(parsed.data.botToken);
+      if (!chatId) {
+        return NextResponse.json({ error: "Open your bot in Telegram and press Start, then try connecting again." }, { status: 400 });
+      }
+      config = { ...parsed.data, chatId };
     }
 
-    await sendTelegramMessage(config, "MarketLanss Auto-Promo price guard is connected.");
+    await sendTelegramMessage(config, formatTelegramConnectedMessage(store.language));
     const savedConfig = { ...(store.telegramConfig || {}), chatId: config.chatId };
     if (!environmentToken) savedConfig.botToken = config.botToken;
     else delete savedConfig.botToken;

@@ -17,7 +17,6 @@ export default function SettingsPage() {
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [botToken, setBotToken] = useState("");
-  const [chatId, setChatId] = useState("");
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramError, setTelegramError] = useState("");
   const [telegramSuccess, setTelegramSuccess] = useState("");
@@ -84,7 +83,7 @@ export default function SettingsPage() {
       const response = await fetch("/api/telegram", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(telegramEnvironmentTokenConfigured ? {} : { botToken, chatId }),
+        body: JSON.stringify(telegramEnvironmentTokenConfigured ? {} : { botToken }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || t("telegramFailed"));
@@ -111,17 +110,36 @@ export default function SettingsPage() {
               <p className="muted settings-help">{t("telegramDescription")}</p>
               <p><span className={`badge ${telegramConfigured ? "badge-success" : "badge-neutral"}`}>{telegramConfigured ? t("telegramConnected") : t("telegramNotConnected")}</span></p>
               {telegramEnvironmentTokenConfigured ? (
-                <p className="muted settings-help">{telegramConfigured ? t("telegramEnvironmentConnected") : t("telegramEnvironmentSetup")}</p>
+                <>
+                  <p className="muted settings-help">{telegramConfigured ? t("telegramEnvironmentConnected") : t("telegramEnvironmentSetup")}</p>
+                  {!telegramConfigured && (
+                    <>
+                      <p className="muted settings-help">{t("telegramSetupHelp")}</p>
+                      <ol className="muted settings-help" style={{ paddingLeft: 22 }}>
+                        <li>{t("telegramStepOne")}</li>
+                        <li>{t("telegramStepTwo")}</li>
+                        <li>{t("telegramStepThree")}</li>
+                        <li>{t("telegramStepFour")}</li>
+                      </ol>
+                    </>
+                  )}
+                </>
               ) : (
                 <>
                   <p className="muted settings-help">{t("telegramSetupHelp")}</p>
+                  <ol className="muted settings-help" style={{ paddingLeft: 22 }}>
+                    <li>{t("telegramStepOne")}</li>
+                    <li>{t("telegramStepTwo")}</li>
+                    <li>{t("telegramStepThree")}</li>
+                    <li>{t("telegramStepFour")}</li>
+                  </ol>
                   <label className="field">{t("telegramBotToken")}<input type="password" autoComplete="new-password" value={botToken} onChange={(event) => setBotToken(event.target.value)} required /></label>
-                  <label className="field" style={{ marginTop: 12 }}>{t("telegramChatId")}<input value={chatId} onChange={(event) => setChatId(event.target.value)} required /></label>
                 </>
               )}
               <div className="message message-info">{t("telegramRefreshNote")}</div>
+              <p className="muted settings-help">{t("telegramStockFormula")}</p>
               <ErrorMessage>{telegramError}</ErrorMessage><SuccessMessage>{telegramSuccess}</SuccessMessage>
-              <Button type="submit" disabled={telegramBusy || (!telegramEnvironmentTokenConfigured && (!botToken.trim() || !chatId.trim()))}>
+              <Button type="submit" disabled={telegramBusy || (!telegramEnvironmentTokenConfigured && !botToken.trim())}>
                 {telegramBusy ? <LoaderCircle className="spin" size={15} /> : <BellRing size={15} />}
                 {telegramBusy ? t("catalog.saving") : t("telegramConnect")}
               </Button>

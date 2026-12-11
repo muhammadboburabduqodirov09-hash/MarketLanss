@@ -325,6 +325,38 @@ test("produces inventory recommendations only from imported stock and dated sale
   assert.equal(mug.stock, null);
 });
 
+test("forecasts restock quantity using bounded recent trends and repeated seasonal demand", () => {
+  const rows = [];
+  for (let monthIndex = 0; monthIndex < 15; monthIndex += 1) {
+    const date = new Date(Date.UTC(2024, monthIndex, 1));
+    const month = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+    rows.push({
+      product: "Seasonal lamp",
+      sku: "S-1",
+      quantity: month.endsWith("-01") ? 20 : 10,
+      date: `${month}-10`,
+    });
+  }
+  const [lamp] = calculateInventoryInsights([
+    { reportType: "products", rows: [{ product: "Seasonal lamp", sku: "S-1", stockQuantity: 4 }] },
+    { reportType: "orders", rows },
+  ], new Date("2026-01-15T00:00:00.000Z"));
+
+  assert.equal(lamp.hasSeasonalHistory, true);
+  assert.ok(Math.abs(lamp.trendMultiplier - 4 / 3) < 1e-10);
+  assert.ok(Math.abs(lamp.seasonalMultiplier - 30 / 17) < 1e-10);
+  assert.equal(lamp.targetStock, 39);
+  assert.equal(lamp.recommendedReorder, 35);
+  assert.match(lamp.recommendation, /37-day demand target/i);
+
+  const [manuallyCountedLamp] = calculateInventoryInsights([
+    { reportType: "products", rows: [{ product: "Seasonal lamp", sku: "S-1", stockQuantity: 4 }] },
+    { reportType: "orders", rows },
+  ], new Date("2026-01-15T00:00:00.000Z"), [{ key: "s-1", stockQuantity: 50 }]);
+  assert.equal(manuallyCountedLamp.stock, 50);
+  assert.equal(manuallyCountedLamp.recommendedReorder, 0);
+});
+
 test("builds product sales windows and applies saved stock overrides", () => {
   const catalog = calculateProductCatalog([
     { reportType: "products", rows: [
