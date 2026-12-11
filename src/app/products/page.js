@@ -16,7 +16,8 @@ import {
 } from "lucide-react";
 import { useApp } from "@/components/app-context";
 import { Badge, Button, Card, EmptyState, ErrorMessage, PageHeader, formatMoney } from "@/components/ui";
-import { calculateProductCatalog } from "@/lib/data";
+import { calculateProductCatalog, calculateReturns } from "@/lib/data";
+import { calculateMinimumListingPrice, getPriceGuardSnapshot, getPricingInputs } from "@/lib/pricing";
 
 const viewOptions = [
   { value: "cards", icon: LayoutGrid },
@@ -77,7 +78,7 @@ const sheetMotion = {
 };
 
 export default function ProductsPage() {
-  const { imports, activeImports, stockOverrides, productCosts, language, t, save, notify } = useApp();
+  const { imports, activeImports, stockOverrides, productCosts, productPricing, language, t, save, notify } = useApp();
   const [view, setView] = useState("cards");
   const [search, setSearch] = useState("");
   const [profitFilter, setProfitFilter] = useState("all");
@@ -87,12 +88,18 @@ export default function ProductsPage() {
   const [period, setPeriod] = useState("week");
   const [stockDraft, setStockDraft] = useState("");
   const [costDraft, setCostDraft] = useState({ purchase: "", manufacturing: "", packaging: "", additional: "", effectiveDate: "" });
+  const [pricingDraft, setPricingDraft] = useState({ commission: "", logistics: "" });
+  const [targetMargin, setTargetMargin] = useState(20);
   const [saving, setSaving] = useState(false);
   useEffect(() => { savingRef.current = saving; }, [saving]);
   const [error, setError] = useState("");
   const products = useMemo(
     () => calculateProductCatalog(activeImports, stockOverrides, productCosts),
     [activeImports, stockOverrides, productCosts],
+  );
+  const priceGuard = useMemo(
+    () => getPriceGuardSnapshot({ imports: activeImports, stockOverrides, productCosts, productPricing }),
+    [activeImports, stockOverrides, productCosts, productPricing],
   );
   const filteredProducts = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -108,6 +115,29 @@ export default function ProductsPage() {
     });
   }, [products, search, profitFilter]);
   const selectedProduct = products.find((product) => product.key === selectedKey);
+  const selectedGuard = selectedProduct ? priceGuard.get(selectedProduct.key) : null;
+  const belowBreakEven = Boolean(selectedGuard?.latestSale && selectedGuard.latestSale.price < selectedGuard.breakEvenPrice);
+  const returnRate = calculateReturns(activeImports).returnRate ?? 0;
+  const selectedPricing = selectedProduct ? getPricingInputs(selectedProduct, productPricing, returnRate) : null;
+  const breakEvenPrice = selectedProduct?.profitability?.costsAvailable
+    ? calculateMinimumListingPrice({
+      unitCost: selectedProduct.profitability.unitCost,
+      logisticsCost: selectedPricing.logisticsCost,
+      commissionRate: selectedPricing.commissionRate,
+      returnRate: selectedPricing.returnRate,
+      discountRate: (selectedProduct.discountPercent || 0) / 100,
+    })
+    : null;
+  const targetListingPrice = selectedProduct?.profitability?.costsAvailable
+    ? calculateMinimumListingPrice({
+      unitCost: selectedProduct.profitability.unitCost,
+      logisticsCost: selectedPricing.logisticsCost,
+      commissionRate: selectedPricing.commissionRate,
+      returnRate: selectedPricing.returnRate,
+      targetMargin: targetMargin / 100,
+      discountRate: (selectedProduct.discountPercent || 0) / 100,
+    })
+    : null;
   const dialogOpen = Boolean(selectedProduct);
   // Dialog keyboard contract: focus moves in, Tab stays inside, Escape closes, focus returns to the opener.
   useEffect(() => {
@@ -146,8 +176,43 @@ export default function ProductsPage() {
       additional: current?.additionalCost == null ? "" : String(current.additionalCost),
       effectiveDate: current?.effectiveDate || new Date().toISOString().slice(0, 10),
     });
+    const pricing = productPricing.find((item) => item.key === product.key);
+    const historicalCommission = product.profitability.revenue > 0
+      ? product.profitability.fees / product.profitability.revenue
+      : 0;
+    setPricingDraft({
+      commission: String((Math.min(0.99, pricing?.commissionRate ?? historicalCommission) * 100).toFixed(2)),
+      logistics: String(pricing?.logisticsCost ?? 0),
+    });
+    setTargetMargin(20);
     setPeriod("week");
     setError("");
+  }
+
+  async function savePricing(event) {
+    event.preventDefault();
+    if (!selectedProduct) return;
+    const commissionRate = Number(pricingDraft.commission) / 100;
+    const logisticsCost = Number(pricingDraft.logistics);
+    if (!Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 0.99
+      || !Number.isFinite(logisticsCost) || logisticsCost < 0) {
+      setError(t("catalog.pricingInvalid"));
+      return;
+    }
+    const nextPricing = [
+      ...productPricing.filter((item) => item.key !== selectedProduct.key),
+      { key: selectedProduct.key, commissionRate, logisticsCost },
+    ];
+    setSaving(true);
+    setError("");
+    try {
+      await save(imports, language, stockOverrides, productCosts, nextPricing);
+      notify(t("catalog.pricingSaved"));
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   async function saveStock() {
@@ -218,13 +283,18 @@ export default function ProductsPage() {
   }
 
   function renderCard(product) {
+    const guard = priceGuard.get(product.key);
+    const belowBreakEven = Boolean(guard?.latestSale && guard.latestSale.price < guard.breakEvenPrice);
     return (
       <Card className="product-card" key={product.key}>
         <div className="product-card-art"><Package size={23} /></div>
         <div className="product-card-content">
           <div className="product-card-title">
             <div><h2>{product.name}</h2><small>{product.sku || t("catalog.noSku")}</small></div>
-            {product.discountPercent > 0 && <Badge tone="success">-{product.discountPercent}%</Badge>}
+            <div className="product-card-badges">
+              {belowBreakEven && <Badge tone="danger">{t("catalog.belowBreakEven")}</Badge>}
+              {product.discountPercent > 0 && <Badge tone="success">-{product.discountPercent}%</Badge>}
+            </div>
           </div>
           <ProductPrice product={product} language={language} />
           <div className="product-card-meta">
@@ -391,6 +461,35 @@ export default function ProductsPage() {
                   </p>
                 )}
               </section>
+              {selectedProduct.profitability?.costsAvailable && (
+                <section className="product-detail-section">
+                  <h3>{t("catalog.targetPricing")}</h3>
+                  <p className="muted product-pricing-help">{t("catalog.targetPricingHelp")}</p>
+                  <div className="product-pricing-grid">
+                    <div><span>{t("catalog.breakEvenPrice")}</span><strong>{breakEvenPrice === null ? "—" : formatMoney(breakEvenPrice, language)}</strong></div>
+                    <div><span>{t("catalog.minimumListingPrice")}</span><strong>{targetListingPrice === null ? "—" : formatMoney(targetListingPrice, language)}</strong></div>
+                  </div>
+                  {selectedGuard?.latestSale && (
+                    <div className={`message ${belowBreakEven ? "message-error" : "message-info"}`}>
+                      {t("catalog.latestRealizedPrice")}: <strong>{formatMoney(selectedGuard.latestSale.price, language)}</strong>
+                      {belowBreakEven && ` · ${t("catalog.belowBreakEven")}`}
+                    </div>
+                  )}
+                  <label className="field product-margin-slider">
+                    <span>{t("catalog.targetMargin")}: <strong>{targetMargin}%</strong></span>
+                    <input type="range" min="0" max="60" step="1" value={targetMargin} onChange={(event) => setTargetMargin(Number(event.target.value))} />
+                  </label>
+                  {targetListingPrice === null && <div className="message message-error">{t("catalog.targetMarginUnavailable")}</div>}
+                  <form className="product-pricing-form" onSubmit={savePricing}>
+                    <label className="field">{t("catalog.commissionPercent")}<input type="number" min="0" max="99" step="0.01" value={pricingDraft.commission} onChange={(event) => setPricingDraft((current) => ({ ...current, commission: event.target.value }))} required /></label>
+                    <label className="field">{t("catalog.logisticsPerUnit")}<input type="number" min="0" step="0.01" value={pricingDraft.logistics} onChange={(event) => setPricingDraft((current) => ({ ...current, logistics: event.target.value }))} required /></label>
+                    <Button type="submit" variant="secondary" disabled={saving}>{saving ? t("catalog.saving") : t("catalog.savePricing")}</Button>
+                  </form>
+                  <p className="muted product-pricing-help">{t("catalog.pricingAssumptions")
+                    .replace("{commission}", `${(selectedPricing.commissionRate * 100).toFixed(1)}%`)
+                    .replace("{returns}", `${(selectedPricing.returnRate * 100).toFixed(1)}%`)}</p>
+                </section>
+              )}
               <form className="product-cost-form" onSubmit={saveProductCosts}>
                 <h3>{t("catalog.costTitle")}</h3>
                 <div className="product-cost-grid">

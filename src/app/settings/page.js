@@ -1,18 +1,26 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { FileSpreadsheet, FileUp, LoaderCircle } from "lucide-react";
+import { BellRing, FileSpreadsheet, FileUp, LoaderCircle } from "lucide-react";
 import { useApp } from "@/components/app-context";
 import { Button, Card, ErrorMessage, PageHeader, SuccessMessage } from "@/components/ui";
 import { createInventoryImport, parseUpload } from "@/lib/data";
 
 export default function SettingsPage() {
-  const { imports, stockOverrides, language, t, save, notify } = useApp();
+  const {
+    imports, stockOverrides, language, t, save, notify, telegramConfigured,
+    telegramEnvironmentTokenConfigured, setTelegramConfigured,
+  } = useApp();
   const inventoryFileInput = useRef(null);
   const [inventoryFile, setInventoryFile] = useState(null);
   const [inventoryBusy, setInventoryBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [botToken, setBotToken] = useState("");
+  const [chatId, setChatId] = useState("");
+  const [telegramBusy, setTelegramBusy] = useState(false);
+  const [telegramError, setTelegramError] = useState("");
+  const [telegramSuccess, setTelegramSuccess] = useState("");
   const activeInventory = imports.filter((item) => item.reportType === "products" && item.isActive !== false).at(-1);
 
   async function deleteData() {
@@ -67,11 +75,59 @@ export default function SettingsPage() {
     }
   }
 
+  async function connectTelegram(event) {
+    event.preventDefault();
+    setTelegramBusy(true);
+    setTelegramError("");
+    setTelegramSuccess("");
+    try {
+      const response = await fetch("/api/telegram", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(telegramEnvironmentTokenConfigured ? {} : { botToken, chatId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || t("telegramFailed"));
+      setTelegramConfigured(true);
+      setBotToken("");
+      setTelegramSuccess(t("telegramConfigured"));
+      notify(t("telegramConfigured"));
+    } catch (setupError) {
+      setTelegramError(setupError.message);
+    } finally {
+      setTelegramBusy(false);
+    }
+  }
+
   return (
     <>
       <PageHeader title={t("settingsTitle")} description={t("settingsSub")} />
       <ErrorMessage>{error}</ErrorMessage><SuccessMessage>{success}</SuccessMessage>
       <div className="dashboard-grid">
+        <Card className="section-card">
+          <div className="section-heading"><h2><BellRing size={16} /> {t("telegramTitle")}</h2></div>
+          <form onSubmit={connectTelegram}>
+            <div className="section-body">
+              <p className="muted settings-help">{t("telegramDescription")}</p>
+              <p><span className={`badge ${telegramConfigured ? "badge-success" : "badge-neutral"}`}>{telegramConfigured ? t("telegramConnected") : t("telegramNotConnected")}</span></p>
+              {telegramEnvironmentTokenConfigured ? (
+                <p className="muted settings-help">{telegramConfigured ? t("telegramEnvironmentConnected") : t("telegramEnvironmentSetup")}</p>
+              ) : (
+                <>
+                  <p className="muted settings-help">{t("telegramSetupHelp")}</p>
+                  <label className="field">{t("telegramBotToken")}<input type="password" autoComplete="new-password" value={botToken} onChange={(event) => setBotToken(event.target.value)} required /></label>
+                  <label className="field" style={{ marginTop: 12 }}>{t("telegramChatId")}<input value={chatId} onChange={(event) => setChatId(event.target.value)} required /></label>
+                </>
+              )}
+              <div className="message message-info">{t("telegramRefreshNote")}</div>
+              <ErrorMessage>{telegramError}</ErrorMessage><SuccessMessage>{telegramSuccess}</SuccessMessage>
+              <Button type="submit" disabled={telegramBusy || (!telegramEnvironmentTokenConfigured && (!botToken.trim() || !chatId.trim()))}>
+                {telegramBusy ? <LoaderCircle className="spin" size={15} /> : <BellRing size={15} />}
+                {telegramBusy ? t("catalog.saving") : t("telegramConnect")}
+              </Button>
+            </div>
+          </form>
+        </Card>
         <Card className="section-card">
           <div className="section-heading"><h2>{t("profile")}</h2></div>
           <div className="settings-list">

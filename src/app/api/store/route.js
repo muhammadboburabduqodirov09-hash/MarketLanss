@@ -1,15 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { readJsonBody } from "@/lib/gemini";
-import { getStoreSql } from "@/lib/db";
+import { getPriceGuardSnapshot } from "@/lib/pricing";
+import { loadStore, saveStore } from "@/lib/store";
+import { getTelegramConfig, resolveTelegramChatId, sendTelegramMessage } from "@/lib/telegram";
 
 export const runtime = "nodejs";
-const root = process.cwd();
-const file = process.env.LOCAL_STORE_PATH
-  ? path.resolve(root, process.env.LOCAL_STORE_PATH)
-  : path.join(root, "data", "store.json");
 const schema = z.object({
   imports: z.array(z.object({
     id: z.string().max(100),
@@ -38,43 +34,24 @@ const schema = z.object({
     packagingCost: z.number().nonnegative().max(100000000).nullable(),
     additionalCost: z.number().nonnegative().max(100000000).nullable(),
   })).max(100000).default([]),
+  productPricing: z.array(z.object({
+    key: z.string().max(256),
+    commissionRate: z.number().min(0).max(0.99),
+    logisticsCost: z.number().nonnegative().max(100000000),
+  })).max(100000).default([]),
   language: z.enum(["en", "ru", "uz"]).default("en"),
 });
 
-async function loadStore() {
-  const sql = await getStoreSql();
-  if (sql) {
-    const [row] = await sql`select data from app_store where id = 'main'`;
-    return row?.data ?? { imports: [], stockOverrides: [], language: "en" };
-  }
-
-  try {
-    return JSON.parse(await readFile(file, "utf8"));
-  } catch (error) {
-    if (error.code === "ENOENT") return { imports: [], stockOverrides: [], language: "en" };
-    throw error;
-  }
-}
-
-async function saveStore(store) {
-  const sql = await getStoreSql();
-  if (sql) {
-    await sql`
-      insert into app_store (id, data) values ('main', ${JSON.stringify(store)}::jsonb)
-      on conflict (id) do update set data = excluded.data, updated_at = now()`;
-    return;
-  }
-
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.tmp`;
-  await writeFile(temporary, JSON.stringify(store), "utf8");
-  const { rename } = await import("node:fs/promises");
-  await rename(temporary, file);
-}
-
 export async function GET() {
   try {
-    return NextResponse.json(await loadStore());
+    const store = await loadStore();
+    const { telegramConfig, ...publicStore } = store;
+    const config = getTelegramConfig({ telegramConfig });
+    return NextResponse.json({
+      ...publicStore,
+      telegramConfigured: Boolean(config.botToken && config.chatId),
+      telegramEnvironmentTokenConfigured: config.environmentTokenConfigured,
+    });
   } catch (error) {
     console.error("Failed to load marketplace data.", error);
     return NextResponse.json({ error: "Could not read the data store." }, { status: 500 });
@@ -87,8 +64,66 @@ export async function PUT(request) {
     if (body.error) return NextResponse.json({ error: body.error }, { status: body.status });
     const parsed = schema.safeParse(body.data);
     if (!parsed.success) return NextResponse.json({ error: "The submitted data did not pass validation.", details: parsed.error.issues }, { status: 400 });
-    await saveStore(parsed.data);
-    return NextResponse.json({ ok: true });
+    const previous = await loadStore();
+    const next = { ...parsed.data, telegramConfig: previous.telegramConfig };
+    await saveStore(next);
+
+    let telegramWarning = "";
+    let telegramConfigChanged = false;
+    let config = getTelegramConfig(next);
+    if (config.botToken && !config.chatId) {
+      try {
+        const chatId = await resolveTelegramChatId(config.botToken);
+        if (!chatId) {
+          telegramWarning = "Telegram token is set. Open your bot and send /start, then connect it in Settings.";
+        } else {
+          config = { ...config, chatId };
+          next.telegramConfig = { ...(next.telegramConfig || {}), chatId };
+          if (config.environmentTokenConfigured) delete next.telegramConfig.botToken;
+          telegramConfigChanged = true;
+          await sendTelegramMessage(config, "MarketLanss Auto-Promo price guard is connected.");
+        }
+      } catch (telegramError) {
+        telegramWarning = `Telegram setup failed: ${telegramError.message}`;
+      }
+    }
+    if (config.botToken && config.chatId) {
+      const currentSnapshot = getPriceGuardSnapshot(next);
+      const alertState = { ...config.alertedProducts };
+      let stateChanged = false;
+      for (const key of Object.keys(alertState)) {
+        if (!currentSnapshot.has(key)) {
+          delete alertState[key];
+          stateChanged = true;
+        }
+      }
+      for (const [key, current] of currentSnapshot) {
+        const sale = current.latestSale;
+        const belowBreakEven = sale && current.breakEvenPrice !== null && sale.price < current.breakEvenPrice;
+        if (!belowBreakEven) {
+          if (alertState[key]) {
+            delete alertState[key];
+            stateChanged = true;
+          }
+          continue;
+        }
+        if (alertState[key]) continue;
+        try {
+          const saleTiming = sale.dateSource === "report" ? `reported for ${sale.date}` : `observed in data imported on ${sale.date}`;
+          await sendTelegramMessage(config, `Auto-Promo alert: ${current.name} (${key}) sold for ${sale.price.toFixed(2)}, ${saleTiming}, below its break-even price of ${current.breakEvenPrice.toFixed(2)}.`);
+          alertState[key] = true;
+          stateChanged = true;
+        } catch (telegramError) {
+          telegramWarning = `Data saved, but Telegram price alert failed: ${telegramError.message}`;
+        }
+      }
+      if (stateChanged || telegramConfigChanged) {
+        next.telegramConfig = { ...(next.telegramConfig || {}), alertedProducts: alertState };
+        if (config.environmentTokenConfigured) delete next.telegramConfig.botToken;
+        await saveStore(next);
+      }
+    }
+    return NextResponse.json({ ok: true, telegramWarning, telegramConfigured: Boolean(config.botToken && config.chatId) });
   } catch (error) {
     console.error("Failed to save marketplace data.", error);
     return NextResponse.json({ error: "Could not save data." }, { status: 500 });

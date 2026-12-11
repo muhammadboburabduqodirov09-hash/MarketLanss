@@ -6,9 +6,9 @@ const hash = (value) => createHash("sha256").update(value).digest();
 export function proxy(request) {
   const password = process.env.APP_PASSWORD;
   if (!password) {
-    // Locally the app stays open; a Vercel deployment without a password stays closed.
-    if (!process.env.VERCEL) return;
-    return new Response("Set APP_PASSWORD in the Vercel project settings, then redeploy.", { status: 503 });
+    // Keep local development open, but require a shared password in production.
+    if (process.env.NODE_ENV !== "production" && !process.env.VERCEL) return;
+    return new Response("Set APP_PASSWORD in your hosting service environment, then redeploy.", { status: 503 });
   }
 
   const [scheme, encoded] = (request.headers.get("authorization") ?? "").split(" ");

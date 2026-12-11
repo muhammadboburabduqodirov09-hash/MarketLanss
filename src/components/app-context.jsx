@@ -10,6 +10,9 @@ export function AppProvider({ children }) {
   const [imports, setImports] = useState([]);
   const [stockOverrides, setStockOverrides] = useState([]);
   const [productCosts, setProductCosts] = useState([]);
+  const [productPricing, setProductPricing] = useState([]);
+  const [telegramConfigured, setTelegramConfigured] = useState(false);
+  const [telegramEnvironmentTokenConfigured, setTelegramEnvironmentTokenConfigured] = useState(false);
   const [language, setLanguageState] = useState("en");
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -35,6 +38,9 @@ export function AppProvider({ children }) {
         setImports(Array.isArray(data.imports) ? data.imports : []);
         setStockOverrides(Array.isArray(data.stockOverrides) ? data.stockOverrides : []);
         setProductCosts(Array.isArray(data.productCosts) ? data.productCosts : []);
+        setProductPricing(Array.isArray(data.productPricing) ? data.productPricing : []);
+        setTelegramConfigured(data.telegramConfigured === true);
+        setTelegramEnvironmentTokenConfigured(data.telegramEnvironmentTokenConfigured === true);
         setLanguageState(["en", "ru", "uz"].includes(data.language) ? data.language : "en");
       })
       .catch((loadError) => {
@@ -46,8 +52,8 @@ export function AppProvider({ children }) {
     return () => { active = false; };
   }, []);
 
-  const save = useCallback(async (nextImports, nextLanguage = language, nextStockOverrides = stockOverrides, nextProductCosts = productCosts) => {
-    const body = JSON.stringify({ imports: nextImports, stockOverrides: nextStockOverrides, productCosts: nextProductCosts, language: nextLanguage });
+  const save = useCallback(async (nextImports, nextLanguage = language, nextStockOverrides = stockOverrides, nextProductCosts = productCosts, nextProductPricing = productPricing) => {
+    const body = JSON.stringify({ imports: nextImports, stockOverrides: nextStockOverrides, productCosts: nextProductCosts, productPricing: nextProductPricing, language: nextLanguage });
     // shortcut: the whole workspace goes in one request, so it must stay under Vercel's 4.5 MB body limit
     // (the database takes far more); save each import separately when sellers need bigger data.
     if (new Blob([body]).size > 4_000_000) throw new Error(translate(nextLanguage, "saveTooLarge"));
@@ -55,12 +61,15 @@ export function AppProvider({ children }) {
     if (response.status === 413) throw new Error(translate(nextLanguage, "saveTooLarge"));
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || "Could not save your data.");
+    if (result.telegramWarning) showToast(result.telegramWarning);
+    if (result.telegramConfigured === true) setTelegramConfigured(true);
     setImports(nextImports);
     setStockOverrides(nextStockOverrides);
     setProductCosts(nextProductCosts);
+    setProductPricing(nextProductPricing);
     setLanguageState(nextLanguage);
     setError("");
-  }, [language, stockOverrides, productCosts]);
+  }, [language, stockOverrides, productCosts, productPricing, showToast]);
 
   const setLanguage = useCallback(async (nextLanguage) => {
     try {
@@ -73,13 +82,14 @@ export function AppProvider({ children }) {
   const activeImports = useMemo(() => getActiveImports(imports), [imports]);
   const value = useMemo(() => ({
     imports, activeImports,
-    stockOverrides, productCosts, language, ready, error, toast,
+    stockOverrides, productCosts, productPricing, telegramConfigured, setTelegramConfigured,
+    telegramEnvironmentTokenConfigured, language, ready, error, toast,
     t: (key) => translate(language, key),
     save,
     setLanguage,
     clearToast: () => setToast(""),
     notify: showToast,
-  }), [imports, activeImports, stockOverrides, productCosts, language, ready, error, toast, save, setLanguage, showToast]);
+  }), [imports, activeImports, stockOverrides, productCosts, productPricing, telegramConfigured, telegramEnvironmentTokenConfigured, language, ready, error, toast, save, setLanguage, showToast]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

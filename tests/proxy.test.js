@@ -7,7 +7,7 @@ const request = (user, password) => new Request("http://localhost/api/store", {
 });
 
 function withEnv(env, run) {
-  const saved = { APP_PASSWORD: process.env.APP_PASSWORD, VERCEL: process.env.VERCEL };
+  const saved = { APP_PASSWORD: process.env.APP_PASSWORD, VERCEL: process.env.VERCEL, NODE_ENV: process.env.NODE_ENV };
   for (const [key, value] of Object.entries(env)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -28,6 +28,12 @@ test("proxy lets requests through locally when no password is set", () => {
 
 test("proxy keeps a Vercel deployment closed when no password is set", () => {
   withEnv({ APP_PASSWORD: undefined, VERCEL: "1" }, () => {
+    assert.equal(proxy(request("any", "guess")).status, 503);
+  });
+});
+
+test("proxy keeps Render production deployments closed when no password is set", () => {
+  withEnv({ APP_PASSWORD: undefined, VERCEL: undefined, NODE_ENV: "production" }, () => {
     assert.equal(proxy(request("any", "guess")).status, 503);
   });
 });
