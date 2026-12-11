@@ -19,11 +19,11 @@ By default, the app stores imports and the selected interface language in `data/
 
 Keep the actual connection string in `.env.local`; never commit it or expose it through a `NEXT_PUBLIC_` variable. The `.env*` files are ignored by Git. Render and Vercel do not deploy your local `.env` file. Add `DATABASE_URL` to the service's environment settings and redeploy; without it, the temporary deployment filesystem cannot reliably save data. `DATABASE_URL` must be a PostgreSQL URL supported by Neon, not a MongoDB URL.
 
-For Render, use a Node web service with build command `npm install && npm run build` and start command `npm start`. Add `APP_PASSWORD` and the Neon PostgreSQL `DATABASE_URL` under the service's **Environment** settings. The app uses that shared password to protect the workspace.
+For Render, use a Node web service with build command `npm install && npm run build` and start command `npm start`. Add the Neon PostgreSQL `DATABASE_URL` and `TELEGRAM_BOT_TOKEN` under the service's **Environment** settings.
 
 Telegram alerts can be configured with only `TELEGRAM_BOT_TOKEN` from BotFather. Set it in `.env.local` for local development or in Render's **Environment** settings for the deployed app; do not commit it or use a `NEXT_PUBLIC_` variable. Open the bot in Telegram and press **Start**, then click **Connect and send test** in the app's Settings. The server discovers and saves the private chat ID automatically. `TELEGRAM_CHAT_ID` is optional if you prefer to set it explicitly. New below-break-even alerts are checked when the app saves/imports data, not from a live marketplace feed.
 
-This MVP stores one shared dataset and has no user accounts or per-user data isolation. `src/proxy.js` guards every page and API route with one shared password (HTTP Basic Auth): set `APP_PASSWORD` in `.env.local` and in the hosting service environment. Locally the app stays open without it; production deployments answer 503 until it is set. Do not use it for multiple users until real accounts and access controls are implemented.
+This MVP stores one shared dataset and has no user accounts, authentication, or per-user data isolation. Anyone who can reach the deployed site can access its pages and data APIs. Do not use it for private or sensitive data or expose it publicly until real authentication and access controls are implemented.
 
 The whole workspace is saved in one request, so a save is refused with a clear message above 4 MB (Vercel accepts request bodies up to 4.5 MB). This fits roughly 10,000 order rows in total.
 
