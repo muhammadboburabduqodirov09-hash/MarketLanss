@@ -52,6 +52,8 @@ test("uses the requested low-cost OpenRouter model and caps chat output", () => 
   assert.match(request.messages[0].content, /historical trends/);
   assert.match(request.messages[0].content, /no live web/);
   assert.match(request.messages[0].content, /selected marketplaces/);
+  assert.match(request.messages[0].content, /workspace_data\.inventorySummary/);
+  assert.match(request.messages[0].content, /manual stock edits/);
 });
 
 test("builds a bounded JSON inventory analysis request", () => {

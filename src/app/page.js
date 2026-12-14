@@ -89,7 +89,10 @@ export default function DashboardPage() {
   const audit = useMemo(() => calculatePaymentAudit(activeImports), [activeImports]);
   const returns = useMemo(() => calculateReturns(activeImports), [activeImports]);
   const monthlyOrders = useMemo(() => calculateMonthlyOrders(activeImports), [activeImports]);
-  const workspace = useMemo(() => buildWorkspaceSummary(activeImports, selectedMarketplaces), [activeImports, selectedMarketplaces]);
+  const workspace = useMemo(
+    () => buildWorkspaceSummary(activeImports, selectedMarketplaces, stockOverrides),
+    [activeImports, selectedMarketplaces, stockOverrides],
+  );
   const freshness = useMemo(() => getReportFreshness(activeImports), [activeImports]);
   const monthlyData = useMemo(() => calculateMonthlyTotals(activeImports), [activeImports]);
   const chartRange = useMemo(() => {

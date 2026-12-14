@@ -908,7 +908,7 @@ function marketplaceWorkspaceSummary(imports, marketplace) {
   };
 }
 
-export function buildWorkspaceSummary(imports, selectedMarketplaces = []) {
+export function buildWorkspaceSummary(imports, selectedMarketplaces = [], stockOverrides = []) {
   const availableMarketplaces = getMarketplaceNames(imports);
   // Preserve explicitly selected custom marketplaces even before their first report is imported.
   const selected = [...new Set(selectedMarketplaces.map((marketplace) => String(marketplace).trim()).filter(Boolean))];
@@ -918,9 +918,22 @@ export function buildWorkspaceSummary(imports, selectedMarketplaces = []) {
       rows: item.rows.filter((row) => selected.includes(String(row.marketplace ?? "").trim())),
     })).filter((item) => item.rows.length)
     : imports;
+  const inventoryImports = selected.length
+    ? imports.filter((item) => ["orders", "products"].includes(item.reportType)).map((item) => ({
+      ...item,
+      rows: item.rows.filter((row) => {
+        const marketplace = String(row.marketplace ?? "").trim();
+        return item.reportType === "products"
+          ? !marketplace || selected.includes(marketplace)
+          : selected.includes(marketplace);
+      }),
+    })).filter((item) => item.rows.length)
+    : scopedImports;
   const orders = new Map(calculateMonthlyOrders(scopedImports).map((item) => [item.month, item.orders]));
   const audit = calculatePaymentAudit(scopedImports);
   const returns = calculateReturns(scopedImports);
+  const inventoryInsights = calculateInventoryInsights(inventoryImports, new Date(), stockOverrides);
+  const inventoryLimit = 200;
   return {
     marketplaceScope: {
       selected: selected.length ? selected : availableMarketplaces,
@@ -955,14 +968,27 @@ export function buildWorkspaceSummary(imports, selectedMarketplaces = []) {
       reasons: [...returns.categoryCounts].sort((first, second) => second.value - first.value).slice(0, 8),
       mostReturnedProducts: returns.productCounts.slice(0, 10),
     },
-    inventory: calculateInventoryInsights(scopedImports).slice(0, 25).map((item) => ({
-      name: item.name,
-      sku: item.sku,
+    inventorySummary: {
+      products: inventoryInsights.length,
+      productsWithStock: inventoryInsights.filter((item) => item.stock !== null).length,
+      totalUnits: inventoryInsights.reduce((total, item) => total + (item.stock ?? 0), 0),
+      outOfStock: inventoryInsights.filter((item) => item.stock === 0).length,
+      reorderSuggested: inventoryInsights.filter((item) => item.recommendedReorder > 0).length,
+      stockUnknown: inventoryInsights.filter((item) => item.stock === null).length,
+      omittedProducts: Math.max(0, inventoryInsights.length - inventoryLimit),
+    },
+    inventory: inventoryInsights.slice(0, inventoryLimit).map((item) => ({
+      name: String(item.name).slice(0, 120),
+      sku: String(item.sku).slice(0, 80),
       stock: item.stock,
       averageMonthlyDemand: roundTo(item.averageMonthlyDemand, 1),
+      forecastMonthlyDemand: roundTo(item.forecastMonthlyDemand, 1),
+      targetStock: item.targetStock,
+      recommendedReorder: item.recommendedReorder,
       latestMonth: item.latestMonth,
       latestUnits: item.latestUnits,
       change: roundTo(item.change),
+      monthlySalesHistory: item.monthlySalesHistory.slice(-6),
     })),
     currency: "Amounts use the units and currency of the source reports; nothing is converted.",
   };

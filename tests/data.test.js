@@ -444,12 +444,17 @@ test("calculateMonthlyOrders counts dated order rows per month", () => {
   assert.deepEqual(calculateMonthlyOrders(imports), [{ month: "2026-01", orders: 2 }, { month: "2026-02", orders: 1 }]);
 });
 
-test("buildWorkspaceSummary is compact and leaves out customer details", () => {
+test("buildWorkspaceSummary includes actionable inventory and leaves out customer details", () => {
   const imports = createDemoImports();
-  const summary = buildWorkspaceSummary(imports);
+  const stockOverrides = [{ key: "ns-btl-01", stockQuantity: 0 }];
+  const summary = buildWorkspaceSummary(imports, [], stockOverrides);
   const json = JSON.stringify(summary);
   assert.ok(summary.monthly.length > 0 && summary.monthly.length <= 18);
-  assert.ok(summary.inventory.length <= 25);
+  assert.ok(summary.inventory.length <= 200);
+  assert.ok(summary.inventorySummary.products >= summary.inventory.length);
+  assert.ok(summary.inventorySummary.outOfStock >= 1);
+  assert.equal(summary.inventory.find((item) => item.sku === "NS-BTL-01")?.stock, 0);
+  assert.ok(summary.inventory.some((item) => "recommendedReorder" in item && "monthlySalesHistory" in item));
   assert.equal(typeof summary.returns.totalReturns, "number");
   assert.equal(typeof summary.payments.discrepancyCount, "number");
   assert.ok(json.length < 60000, `summary is ${json.length} characters`);
@@ -474,6 +479,22 @@ test("buildWorkspaceSummary scopes selected marketplaces and exposes per-marketp
   assert.equal(summary.marketplaceScope.unattributedRowsExcluded, 1);
   assert.equal(summary.monthly[0].revenue, 100);
   assert.deepEqual(summary.marketplaceBreakdown.map((item) => item.marketplace), ["Market A"]);
+});
+
+test("buildWorkspaceSummary keeps unlabeled stock available to inventory analysis within a marketplace scope", () => {
+  const imports = [
+    { reportType: "products", rows: [{ product: "Desk lamp", sku: "L-1", stockQuantity: 8 }] },
+    { reportType: "orders", rows: [
+      { product: "Desk lamp", sku: "L-1", quantity: 3, date: "2026-10-05", marketplace: "Market A" },
+      { product: "Desk lamp", sku: "L-1", quantity: 100, date: "2026-10-06", marketplace: "Market B" },
+    ] },
+  ];
+  const summary = buildWorkspaceSummary(imports, ["Market A"], [{ key: "l-1", stockQuantity: 5 }]);
+  const lamp = summary.inventory.find((item) => item.sku === "L-1");
+
+  assert.equal(lamp.stock, 5);
+  assert.equal(lamp.latestUnits, 3);
+  assert.equal(summary.inventorySummary.products, 1);
 });
 
 test("builds a seller report with monthly sales, payment checks, returns, products, and coverage", () => {
